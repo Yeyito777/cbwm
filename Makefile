@@ -11,8 +11,7 @@ cbwm: $(STARTER) starter/starter.h Makefile
 
 # The binary, the source to begin with, and the cbang it was tested with.
 install: cbwm
-	cbang build wm
-	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib/cbwm $(DESTDIR)$(PREFIX)/share/cbwm/changeable
+	install -d -m 755 $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/lib/cbwm $(DESTDIR)$(PREFIX)/share/cbwm $(DESTDIR)$(PREFIX)/share/cbwm/changeable
 	install -m 755 cbwm scripts/* $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(CBANG) $(DESTDIR)$(PREFIX)/lib/cbwm/cbang
 	rm -f $(DESTDIR)$(PREFIX)/share/cbwm/changeable/*
