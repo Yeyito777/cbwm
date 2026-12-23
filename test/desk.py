@@ -10,6 +10,18 @@ PROGRAM = HERE.parent / 'wm'
 OUTER = dict(os.environ)       # where Xephyr shows itself
 MODS = {'alt': 'Alt_L', 'shift': 'Shift_L', 'ctrl': 'Control_L', 'super': 'Super_L'}
 
+# One cbang throughout, else every desktop compiles for itself: the one cbwm would use.
+CBANG = os.environ.get('CBWM_CBANG') or next((c for c in ('/usr/local/lib/cbwm/cbang', shutil.which('cbang')) if c and os.path.exists(c)), 'cbang')
+os.environ['PATH'] = os.path.dirname(CBANG) + ':' + os.environ['PATH']
+
+STARTED = []
+def spawn(*a, **k): p = subprocess.Popen(*a, **k); STARTED.append(p); return p
+def stopped(*_):
+    """A test run that is cut short leaves nothing running."""
+    for p in STARTED: p.kill()
+    os._exit(1)
+signal.signal(signal.SIGTERM, stopped)
+
 def build():
     subprocess.run(['make', '-s', '-C', str(HERE.parent)], check=True)
     for c in (HERE / 'win.c', HERE / 'ipc/client.c'):
@@ -20,7 +32,7 @@ def build():
 class Win:
     def __init__(s, desk, name, *opts):
         s.desk, s.name = desk, name
-        s.p = subprocess.Popen([str(HERE / 'win'), f'name={name}', *opts], env=desk.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        s.p = spawn([str(HERE / 'win'), f'name={name}', *opts], env=desk.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         s.id = int(s.p.stdout.readline())
     def say(s, line):
         s.p.stdin.write(line + '\n'); s.p.stdin.flush()
@@ -53,10 +65,10 @@ class Desk:
         s.outer = OUTER
         parent = {**s.outer, 'DWM_AI_TOKEN': f'cbwm-test-{n}', 'DWM_AI_LABEL': f'cbwm test {n}'}
         one = [a for size in screens for a in ('-screen', size)]
-        s.x = subprocess.Popen(['Xephyr', '-br', *(['-auth', str(s.dir / 'auth')] if main else ['-ac']), '-noreset', *one, '+xinerama' if xinerama else '-xinerama', '-name', f'cbwm-test-{n}', '-title', f'cbwm test {n}', f':{n}'], env=parent, stderr=open(s.dir / 'xephyr.log', 'w'))
+        s.x = spawn(['Xephyr', '-br', *(['-auth', str(s.dir / 'auth')] if main else ['-ac']), '-noreset', *one, '+xinerama' if xinerama else '-xinerama', '-name', f'cbwm-test-{n}', '-title', f'cbwm test {n}', f':{n}'], env=parent, stderr=open(s.dir / 'xephyr.log', 'w'))
         s.until(lambda: os.path.exists(f'/tmp/.X11-unix/X{n}'), 10)
         s.env = {k: v for k, v in os.environ.items() if not k.startswith(('DWM_', 'CBWM_', 'WINDOWID'))}
-        s.env.update(DISPLAY=f':{n}', DWM_RUNTIME_DIR=str(s.runtime), DWM_IPC_SOCKET=s.ipc, CBWM_PROGRAM=str(PROGRAM), **(env or {}))
+        s.env.update(DISPLAY=f':{n}', DWM_RUNTIME_DIR=str(s.runtime), DWM_IPC_SOCKET=s.ipc, CBWM_PROGRAM=str(PROGRAM), CBWM_CBANG=CBANG, **(env or {}))
         if main:
             for k in ('DWM_RUNTIME_DIR', 'DWM_IPC_SOCKET'): del s.env[k]
             s.env.update(HOME=str(s.dir / 'home'), XDG_RUNTIME_DIR=str(s.dir / 'xdg'), XAUTHORITY=str(s.dir / 'auth'))
@@ -74,7 +86,7 @@ class Desk:
     def start(s, wait=20):
         try: os.unlink(s.ipc)
         except FileNotFoundError: pass
-        s.wm = subprocess.Popen([s.wm_path, *s.args], env=s.env, cwd=s.env['HOME'], stdout=open(s.dir / 'wm.out', 'a'), stderr=subprocess.STDOUT)
+        s.wm = spawn([s.wm_path, *s.args], env=s.env, cwd=s.env['HOME'], stdout=open(s.dir / 'wm.out', 'a'), stderr=subprocess.STDOUT)
         s.until(s.listening, wait, 'the window manager listens')
     def listening(s, name=None):
         try: r = s.rq('hello'); return not name or r['name'] == name

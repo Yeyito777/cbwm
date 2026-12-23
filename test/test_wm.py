@@ -289,7 +289,7 @@ def no_display(d):
 @test()
 def quit_early(d):
     """SIGTERM while it starts."""
-    d.quit(); s = d.start; d.wm = subprocess.Popen([d.wm_path], env=d.env); time.sleep(.15); t = time.time(); assert d.quit(5) in (0, -signal.SIGTERM); return f'{time.time() - t:.2f} s'
+    d.quit(); s = d.start; d.wm = spawn([d.wm_path], env=d.env); time.sleep(.15); t = time.time(); assert d.quit(5) in (0, -signal.SIGTERM); return f'{time.time() - t:.2f} s'
 
 # --- running them --------------------------------------------------------------------
 
