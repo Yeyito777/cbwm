@@ -2,7 +2,7 @@
 
 enum Told {
     P_NETNAME, P_NAME, P_CLASS, P_TRANSIENT, P_HINTS, P_SIZE, P_STATE, P_TYPE, P_PID, P_PROTOCOLS,
-    P_SAVE, P_WMSTATE, P_HANDOVER, P_CWD, P_STATUS, P_RESOURCES, P_OLD_STATE
+    P_SAVE, P_WMSTATE, P_HANDOVER, P_CWD, P_STATUS, P_RESOURCES, P_OLD_STATE, P_OLD_LIST
 }
 
 Client@ arrivals[*];              // announced, not yet managed, oldest first
@@ -148,6 +148,11 @@ void told_property(Told what, Client@ c, int at, bool ok) {
         return;
     }
     if (what == P_RESOURCES) { try told_resources(v, format == 8 ? n : 0); return; }
+    if (what == P_OLD_LIST) {
+        if (format != 32) { return; }
+        for (int i = 0; i < n && i < len(old_list); i++) { try old_list[i] = try get_int(xin, v + 4 * i); old_listed = i + 1; }
+        return;
+    }
     if (what == P_OLD_STATE) {
         // left by a dwm that handed its windows over
         if (n > 0 && format == 8 && old_state_len == 0) {
@@ -308,7 +313,7 @@ void manage(Client@ c) {
         try c.tags = restores[r].tags & tag_mask(c.mon);
         if (try c.tags == 0) { try c.tags = 1; }
         try c.floating = restores[r].floating;
-        if (try c.floating) {
+        if (try (restores[r].w > 0 && restores[r].h > 0)) {
             try c.x = restores[r].x; try c.y = restores[r].y; try c.w = restores[r].w; try c.h = restores[r].h;
         }
         if (try restores[r].column != 0) { try c.column = restores[r].column; }
@@ -381,13 +386,22 @@ void unmanage(Client@ c, bool destroyed) {
     state_changed = true;
 }
 
+int old_list[512]; int old_listed;      // the list a program before this one left
+
 void list_clients() {
     try delete_property(root, A_NET_CLIENTS);
+    for (int i = 0; i < old_listed; i++) {
+        Client@ c = try find_client(try old_list[i]);
+        if (c != null) { try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win); } else { try old_list[i] = 0; }
+    }
     for (Monitor@ m = mons; m != null; m = try m.next) {
         for (Client@ c = try m.clients; c != null; c = try c.next) {
-            try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win);
+            bool told = false;
+            for (int i = 0; i < old_listed; i++) { if (try old_list[i] == try c.win) { told = true; } }
+            if (!told) { try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win); }
         }
     }
+    old_listed = 0;
 }
 
 // Let in the windows that have said everything, in the order they came.

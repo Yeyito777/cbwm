@@ -3,3 +3,4 @@ wm/binary/
 wm/data/
 __pycache__/
 test/win
+test/ipc/client

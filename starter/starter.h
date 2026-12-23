@@ -14,6 +14,14 @@
 void die(const char *fmt, ...);
 void note(const char *fmt, ...);
 int withpath(char *out, size_t size, const char *fmt, ...);
+extern char runtime[PATHMAX], program[PATHMAX];
+void setruntime(void);
+void findsource(char *source, size_t size);
+int isprogram(const char *dir);
+const char *cbang(void);
+
+/* command.c */
+int command(int argc, char *argv[]); /* what to exit with, or -1: no such command */
 
 /* files.c: one worker thread does every write, in order */
 void filesstart(void);
@@ -23,10 +31,12 @@ void filemkdir(const char *path);
 void filerename(const char *from, const char *to);
 void fileunlink(const char *path);
 void fileremovetree(const char *path);
-void fileprune(const char *dir);
+void fileprune(const char *dir, const char *keep, size_t len); /* keep: paths, each ending in a zero */
 void filelog(const char *text, size_t len);
 int makedirs(const char *path);
 int copytree(const char *from, const char *to);
+void copysessions(const char *from, const char *to);
+int writeto(const char *path, const char *data, size_t len, mode_t mode);
 int removetree(const char *path);
 char *readwhole(const char *path, size_t limit, size_t *len);
 

@@ -7,12 +7,14 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 CBWM = str(HERE.parent / 'cbwm')
 PROGRAM = HERE.parent / 'wm'
+OUTER = dict(os.environ)       # where Xephyr shows itself
 MODS = {'alt': 'Alt_L', 'shift': 'Shift_L', 'ctrl': 'Control_L', 'super': 'Super_L'}
 
 def build():
     subprocess.run(['make', '-s', '-C', str(HERE.parent)], check=True)
-    if not (HERE / 'win').exists() or (HERE / 'win').stat().st_mtime < (HERE / 'win.c').stat().st_mtime:
-        subprocess.run(['cc', '-O1', '-o', str(HERE / 'win'), str(HERE / 'win.c'), '-lX11'], check=True)
+    for c in (HERE / 'win.c', HERE / 'ipc/client.c'):
+        o = c.with_suffix('')
+        if not o.exists() or o.stat().st_mtime < c.stat().st_mtime: subprocess.run(['cc', '-O1', '-o', str(o), str(c), '-lX11'], check=True)
     subprocess.run(['cbang', 'build', str(PROGRAM)], check=True, stdout=subprocess.DEVNULL)
 
 class Win:
@@ -33,18 +35,31 @@ class Win:
 
 class Desk:
     """Desk(n) is display :n. Its files are in a temporary directory, removed by close()."""
-    def __init__(s, n, wm=CBWM, screens=('1600x900',), args=(), env=None, keep=None, xresources=None):
+    def __init__(s, n, wm=CBWM, screens=('1600x900',), xinerama=True, args=(), env=None, keep=None, xresources=None, main=False, prepare=None):
         s.n, s.wm_path, s.args = n, wm, list(args)
         s.dir = pathlib.Path(keep or tempfile.mkdtemp(prefix=f'cbwm-test-{n}-'))
-        s.runtime = s.dir / 'runtime'; s.runtime.mkdir(exist_ok=True)
+        if wm.startswith('COPY:'):      # a binary the test can replace
+            shutil.copy(wm[5:], s.dir / 'dwm'); s.wm_path = str(s.dir / 'dwm')
+        s.runtime = s.dir / 'runtime'
         s.ipc = str(s.runtime / 'ipc.sock')
+        if main:                        # as the main desktop, with a home directory and an X password of its own
+            s.runtime, s.ipc = s.dir / 'home/.runtime/cbwm', str(s.dir / f'xdg/dwm-_{n}.sock')
+            (s.dir / 'home').mkdir(); (s.dir / 'xdg').mkdir(mode=0o700)
+            subprocess.run(['xauth', '-q', '-f', str(s.dir / 'auth'), 'add', f':{n}', '.', os.urandom(16).hex()], check=True, stderr=subprocess.DEVNULL)
+            os.environ['XAUTHORITY'] = str(s.dir / 'auth')      # for this process's own connection: run such a test alone in its process
+        else: s.runtime.mkdir(exist_ok=True)
+        if prepare: prepare(s)
         s.windows = {}
-        parent = {**os.environ, 'DWM_AI_TOKEN': f'cbwm-test-{n}', 'DWM_AI_LABEL': f'cbwm test {n}'}
+        s.outer = OUTER
+        parent = {**s.outer, 'DWM_AI_TOKEN': f'cbwm-test-{n}', 'DWM_AI_LABEL': f'cbwm test {n}'}
         one = [a for size in screens for a in ('-screen', size)]
-        s.x = subprocess.Popen(['Xephyr', '-br', '-ac', '-noreset', *one, '+xinerama', '-name', f'cbwm-test-{n}', '-title', f'cbwm test {n}', f':{n}'], env=parent, stderr=open(s.dir / 'xephyr.log', 'w'))
+        s.x = subprocess.Popen(['Xephyr', '-br', *(['-auth', str(s.dir / 'auth')] if main else ['-ac']), '-noreset', *one, '+xinerama' if xinerama else '-xinerama', '-name', f'cbwm-test-{n}', '-title', f'cbwm test {n}', f':{n}'], env=parent, stderr=open(s.dir / 'xephyr.log', 'w'))
         s.until(lambda: os.path.exists(f'/tmp/.X11-unix/X{n}'), 10)
         s.env = {k: v for k, v in os.environ.items() if not k.startswith(('DWM_', 'CBWM_', 'WINDOWID'))}
         s.env.update(DISPLAY=f':{n}', DWM_RUNTIME_DIR=str(s.runtime), DWM_IPC_SOCKET=s.ipc, CBWM_PROGRAM=str(PROGRAM), **(env or {}))
+        if main:
+            for k in ('DWM_RUNTIME_DIR', 'DWM_IPC_SOCKET'): del s.env[k]
+            s.env.update(HOME=str(s.dir / 'home'), XDG_RUNTIME_DIR=str(s.dir / 'xdg'), XAUTHORITY=str(s.dir / 'auth'))
         for _ in range(100):
             try: s.d = display.Display(f':{n}'); break
             except Exception: time.sleep(.05)
@@ -61,8 +76,8 @@ class Desk:
         except FileNotFoundError: pass
         s.wm = subprocess.Popen([s.wm_path, *s.args], env=s.env, cwd=s.env['HOME'], stdout=open(s.dir / 'wm.out', 'a'), stderr=subprocess.STDOUT)
         s.until(s.listening, wait, 'the window manager listens')
-    def listening(s):
-        try: s.rq('hello'); return True
+    def listening(s, name=None):
+        try: r = s.rq('hello'); return not name or r['name'] == name
         except (OSError, ValueError): return False
     def quit(s, wait=12):
         s.wm.send_signal(signal.SIGTERM); return s.wm.wait(wait)
@@ -109,6 +124,11 @@ class Desk:
         return w
     def managed(s): return [int(c['win'], 16) for c in s.rq('clients/list')['clients']]
     def names(s): return {w.id: n for n, w in s.windows.items()}
+    def agent(s, name, token, *opts, **env):
+        """A window of an AI agent: it gets a workspace of its own."""
+        old = s.env; s.env = {**old, 'DWM_AI_TAG': '1', 'DWM_AI_TOKEN': token, 'DWM_AI_LABEL': f'agent {token}', 'DWM_AI_POLICY': 'autodelete-pristine', **env}
+        try: return s.win(name, *opts)
+        finally: s.env = old
     def drop(s, name):
         w = s.windows.pop(name); w.p.stdin.close(); w.p.wait(5)
         s.until(lambda: w.id not in s.managed(), 5, f'{name} is gone')
@@ -174,11 +194,14 @@ class Desk:
         for f in sorted(s.runtime.rglob('*')):
             rel = str(f.relative_to(s.runtime))
             if rel.split('/')[0] in ('program', 'good') or rel.endswith(('.log', '.log.1', '.sock', '.tmp')): continue
-            o[re.sub(r'-\d+\.save', '-PID.save', rel)] = f.read_text(errors='replace').splitlines() if f.is_file() else 'dir'
+            rel = re.sub(r'-\d+\.save', '-PID.save', rel)
+            while rel in o: rel += '+'
+            o[rel] = f.read_text(errors='replace').splitlines() if f.is_file() else 'dir'
         return o
 
 def difference(a, b, at=''):
     """Where two states differ, as lines."""
+    if isinstance(a, tuple) and isinstance(b, tuple): a, b = list(a), list(b)
     if type(a) != type(b): return [f'{at}: {a!r} | {b!r}']
     if isinstance(a, dict):
         return [l for k in {**a, **b} for l in (difference(a[k], b[k], f'{at}/{k}') if k in a and k in b else [f'{at}/{k}: {a.get(k, "-")!r} | {b.get(k, "-")!r}'])]

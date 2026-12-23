@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Small client for the window manager's control socket (doc/ipc.md).
+
+Usage:
+  dwmctl '{"method":"hello"}'
+  dwmctl hello
+  dwmctl clients/list
+  dwmctl client/show win=0x03e00007 focus=true
+  dwmctl session/prepare win=0x03e00007
+  dwmctl session/restore restoreToken=r1
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from typing import Any
+
+
+def socket_path() -> str:
+    override = os.environ.get("DWM_IPC_SOCKET")
+    if override:
+        return override
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    display = os.environ.get("DISPLAY") or "unknown"
+    clean = "".join(ch if (ch.isalnum() or ch in "_-." ) else "_" for ch in display)
+    return os.path.join(runtime, f"dwm-{clean}.sock")
+
+
+def parse_value(raw: str) -> Any:
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    if raw == "null":
+        return None
+    if raw.startswith("0x"):
+        return raw
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        pass
+    return raw
+
+
+def build_request(argv: list[str]) -> dict[str, Any]:
+    if not argv:
+        return {"id": 1, "method": "hello"}
+    if argv[0].lstrip().startswith("{"):
+        obj = json.loads(" ".join(argv))
+        if "id" not in obj:
+            obj["id"] = 1
+        return obj
+    req: dict[str, Any] = {"id": 1, "method": argv[0]}
+    for arg in argv[1:]:
+        if "=" not in arg:
+            raise SystemExit(f"dwmctl: expected key=value argument, got {arg!r}")
+        key, raw = arg.split("=", 1)
+        req[key] = parse_value(raw)
+    return req
+
+
+def main() -> int:
+    req = build_request(sys.argv[1:])
+    path = socket_path()
+    data = json.dumps(req, separators=(",", ":")).encode() + b"\n"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.connect(path)
+        sock.sendall(data)
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    sys.stdout.buffer.write(b"".join(chunks))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

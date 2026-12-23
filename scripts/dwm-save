@@ -1,0 +1,24 @@
+#!/bin/sh
+# dwm-save: ask for this window to be brought back in the next session (cbwm --persist)
+#
+# Sets _DWM_SAVE_ARGV on the calling window: the command that
+# starts it again.
+
+usage() {
+	echo "usage: dwm-save <command line ...>" >&2
+	echo "       dwm-save --clear" >&2
+	exit 1
+}
+
+[ $# -eq 0 ] && usage
+
+if [ -z "$WINDOWID" ]; then
+	echo "dwm-save: WINDOWID not set" >&2
+	exit 1
+fi
+
+if [ "$1" = "--clear" ] || [ "$1" = "-c" ]; then
+	xprop -id "$WINDOWID" -remove _DWM_SAVE_ARGV
+else
+	xprop -id "$WINDOWID" -f _DWM_SAVE_ARGV 8s -set _DWM_SAVE_ARGV "$*"
+fi

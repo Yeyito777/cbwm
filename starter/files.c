@@ -88,7 +88,7 @@ makedirs(const char *path)
 	return mkdir(part, 0700) == 0 || errno == EEXIST;
 }
 
-static int
+int
 writeto(const char *path, const char *data, size_t len, mode_t mode)
 {
 	size_t off = 0;
@@ -162,6 +162,24 @@ copytree(const char *from, const char *to)
 	return ok;
 }
 
+/* The saved windows in a runtime directory, without the rest of what is there. */
+void
+copysessions(const char *from, const char *to)
+{
+	char a[PATHMAX], b[PATHMAX];
+	struct dirent *ent;
+	DIR *d;
+
+	if (!makedirs(to) || !(d = opendir(from)))
+		return;
+	while ((ent = readdir(d)))
+		if (strchr("-0123456789", ent->d_name[0]) && strchr(ent->d_name, 'x')
+		&& withpath(a, sizeof a, "%s/%s", from, ent->d_name)
+		&& withpath(b, sizeof b, "%s/%s", to, ent->d_name))
+			copytree(a, b);
+	closedir(d);
+}
+
 /* Replace the file in one step: a reader sees the old one or the new one. */
 static void
 replace(const char *path, const char *data, size_t len)
@@ -179,11 +197,11 @@ replace(const char *path, const char *data, size_t len)
 
 /* Forget the windows whose programs are gone. */
 static void
-prune(const char *dir)
+prune(const char *dir, const char *keep, size_t len)
 {
-	char path[PATHMAX], *ext, *dash;
+	char path[PATHMAX];
+	const char *ext, *k;
 	struct dirent *ent;
-	pid_t pid;
 	DIR *d;
 
 	if (!(d = opendir(dir)))
@@ -191,10 +209,11 @@ prune(const char *dir)
 	while ((ent = readdir(d))) {
 		if (!(ext = strrchr(ent->d_name, '.')) || strcmp(ext, ".save"))
 			continue;
-		if (!(dash = strrchr(ent->d_name, '-')) || (pid = (pid_t)atoi(dash + 1)) <= 0)
+		if (!withpath(path, sizeof path, "%s/%s", dir, ent->d_name))
 			continue;
-		if (kill(pid, 0) != 0 && errno == ESRCH
-		&& withpath(path, sizeof path, "%s/%s", dir, ent->d_name))
+		for (k = keep; k < keep + len && strcmp(k, path); k += strlen(k) + 1)
+			;
+		if (k >= keep + len)
 			unlink(path);
 	}
 	closedir(d);
@@ -209,7 +228,7 @@ perform(const Job *job)
 	case Rename:     rename(job->path, job->arg); break;
 	case Unlink:     unlink(job->path); break;
 	case RemoveTree: removetree(job->path); break;
-	case Prune:      prune(job->path); break;
+	case Prune:      prune(job->path, job->arg, job->len); break;
 	case Log:        if (write(STDERR_FILENO, job->path, strlen(job->path))) {} break;
 	}
 }
@@ -319,5 +338,5 @@ void filemkdir(const char *path) { submit(Mkdir, path, strlen(path), NULL, 0); }
 void filerename(const char *from, const char *to) { submit(Rename, from, strlen(from), to, strlen(to)); }
 void fileunlink(const char *path) { submit(Unlink, path, strlen(path), NULL, 0); }
 void fileremovetree(const char *path) { submit(RemoveTree, path, strlen(path), NULL, 0); }
-void fileprune(const char *dir) { submit(Prune, dir, strlen(dir), NULL, 0); }
+void fileprune(const char *dir, const char *keep, size_t len) { submit(Prune, dir, strlen(dir), keep, len); }
 void filelog(const char *text, size_t len) { submit(Log, text, len, NULL, 0); }

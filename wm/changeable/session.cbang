@@ -159,12 +159,19 @@ void files_tags_swapped(Monitor@ m, int a, int b) {
     try retag_files(m);
 }
 
-// Forget the saved windows whose programs are gone.
+// Forget saved windows that are not here any more.
 void prune_session() {
     if (!persist) { return; }
-    byte path[1200];
+    byte path[2048];
     for (Monitor@ m = mons; m != null; m = try m.next) {
-        for (int i = 0; i < try m.numtags; i++) { try tag_dir(path, m, i); try file_op('p', path); }
+        for (int i = 0; i < try m.numtags; i++) {
+            try tag_dir(path, m, i);
+            try s_begin('p'); try s_text(path);
+            for (Client@ c = try m.clients; c != null; c = try c.next) {
+                if (try saved(c) && try c.savetag == i) { try save_path(path, c); try s_text(path); }
+            }
+            try s_end();
+        }
     }
 }
 

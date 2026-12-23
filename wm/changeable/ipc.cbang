@@ -64,11 +64,10 @@ void serve_ipc() {
 
 void serve_peer(int k) {
     int conn = try peers[k].conn;
-    bool over = false;
     while (!(try peers[k].answering)) {
         int n = tcp_recv(conn, chunk) catch -1;
         if (n == 0) { break; }
-        if (n < 0) { over = true; break; }
+        if (n < 0) { try close_peer(k); return; }    // nobody is left to answer
         int got = try peers[k].got;
         int stop = -1;
         for (int i = 0; i < n && got < REQUEST_MAX; i++) {
@@ -94,11 +93,6 @@ void serve_peer(int k) {
             try refuse("request_too_large", "IPC request exceeded 16384 bytes");
             try answer_peer(k);
         }
-    }
-    if (over) {
-        try put(rid, "null"); reply_len = 0;
-        try refuse("truncated_request", "IPC connection closed before newline");
-        try answer_peer(k);
     }
     if (!(try peers[k].answering)) {
         long left = try peers[k].until - now;

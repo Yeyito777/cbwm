@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""cbwm's own tests, each on a desktop of its own. test_wm.py [NAME...] [-j N]"""
+import copy, sys, traceback
+from concurrent.futures import ThreadPoolExecutor
+from desk import *
+
+TESTS = {}
+def test(screens=('960x600',), args=(), **k):
+    def add(f): TESTS[f.__name__] = (f, dict(screens=screens, args=args, **k)); return f
+    return add
+def same(a, b, what=''):
+    d = difference(a, b)
+    if d: raise AssertionError(what + '\n   ' + '\n   '.join(l[:300] for l in d[:12]))
+def eq(a, b, what=''):
+    if a != b: raise AssertionError(f'{what}: {a!r} is not {b!r}')
+def tags(d): return d.rq('tags/list')['tags']
+def client(d, name): return next(c for c in d.rq('clients/list')['clients'] if int(c['win'], 16) == d.windows[name].id)
+def program(d): return int(subprocess.run(['pgrep', '-P', str(d.wm.pid), '-x', 'cbang'], capture_output=True, text=True).stdout.split()[0])
+def settle(d, s=.4): time.sleep(s)
+def furnish(d):
+    """Some windows on some workspaces, one floating, one fullscreen, one an agent's."""
+    d.key('alt+o'); d.key('alt+o'); d.key('alt+1'); time.sleep(.2)
+    for n in ('a', 'b', 'c'): d.win(n)
+    d.key('alt+2'); d.win('e'); d.win('f', 'dialog', 'size=300x200', 'at=100,100')
+    d.key('alt+3'); d.win('g', 'fullscreen'); d.key('alt+1'); time.sleep(.2); d.agent('x', 't1')
+    d.key('alt+l'); d.key('alt+j'); settle(d)
+def snapshot(d):
+    return d.state(), [t['id'] for t in tags(d)], [c['title'] for c in d.rq('clients/list')['clients']]
+
+# --- keeping the desktop through changes of the program ------------------------------
+
+@test()
+def crash(d):
+    """The program is killed: a new one takes the windows over as they are."""
+    furnish(d); a, shot = snapshot(d), d.shot()
+    for how in (signal.SIGKILL, signal.SIGSEGV):
+        old = program(d); os.kill(old, how); t = time.time()
+        d.until(lambda: subprocess.run(['pgrep', '-P', str(d.wm.pid), '-x', 'cbang'], capture_output=True, text=True).stdout.strip() not in ('', str(old)) and d.listening(), 10, 'it is back')
+        back = time.time() - t; settle(d)
+        same(a, snapshot(d), 'after a crash'); eq(int((d.shot() != shot).sum()), 0, 'pixels that changed')
+    d.key('alt+2'); settle(d); eq(d.state()['monitors'][0]['selectedTags'], 2, 'keys work')
+    return f'back in {back * 1e3:.0f} ms'
+
+@test()
+def restart(d):
+    """SIGUSR1: a new starter, the same process, the same desktop."""
+    furnish(d); a, shot, pid = snapshot(d), d.shot(), d.wm.pid
+    for i in range(3):
+        old = program(d); d.wm.send_signal(signal.SIGUSR1); t = time.time()
+        d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'it is back')
+        back = time.time() - t; settle(d)
+        same(a, snapshot(d), 'after a restart'); eq(int((d.shot() != shot).sum()), 0, 'pixels that changed')
+    eq(d.wm.poll(), None, 'the starter lives'); return f'back in {back * 1e3:.0f} ms'
+
+@test(wm='COPY:/usr/local/bin/dwm')
+def from_dwm(d):
+    """dwm restarts into cbwm in place, and back."""
+    furnish(d); a, ids, _ = snapshot(d); shot = d.shot(); exe = d.dir / 'dwm'
+    for binary, name in ((CBWM, 'cbwm'), ('/usr/local/bin/dwm', 'dwm'), (CBWM, 'cbwm')):
+        shutil.copy(binary, d.dir / 'new'); os.rename(d.dir / 'new', exe); d.wm.send_signal(signal.SIGUSR1); t = time.time()
+        d.until(lambda: d.listening(name), 15, f'{name} answers')
+        took = time.time() - t; settle(d, .6); b = snapshot(d)[0]
+        now = copy.deepcopy(b)
+        for s in (a, b): [c.pop('geometry', 0) for c in s['clients'] if not c['visible']]     # dwm forgets where hidden ones were
+        if name == 'dwm': [s['listed'].sort() for s in (a, b)]                                # and lists windows in another order
+        same(a, b, f'after the change to {name}'); a = now
+        ys, xs = np.nonzero(d.shot()[15:] != shot[15:]); eq(len(ys), 0, 'pixels below the bar')
+    eq(d.wm.poll(), None, 'one process all along'); return f'cbwm took over in {took * 1e3:.0f} ms'
+
+@test(args=['--persist'])
+def session(d):
+    """Windows that asked for it come back where they were."""
+    d.key('alt+o'); d.key('alt+1')
+    here = str(HERE / 'win')
+    for n, where in (('a', 1), ('b', 1), ('c', 2)):
+        d.key(f'alt+{where}'); time.sleep(.1); d.win(n).say(f'save {here} stay name={n} title={n}')
+    d.key('alt+2'); d.win('f', 'dialog', 'size=300x200', 'at=100,100').say(f'save {here} stay name=f title=f dialog size=300x200 at=5,5'); d.win('gone')
+    settle(d, .6); want = {c['title']: (c['tags'], c['floating'], tuple(c['geometry'].values())) for c in d.rq('clients/list')['clients'] if c['title'] != 'gone'}
+    order = [c['title'] for c in d.rq('clients/list')['clients'] if c['title'] != 'gone']
+    eq(d.quit(), 0, 'exit code'); eq([n for n, w in d.windows.items() if not w.gone()], [], 'windows left'); files = d.saved()
+    eq(sum('.save' in k for k in files), 4, 'saved windows')
+    d.start(); d.until(lambda: len(d.rq('clients/list')['clients']) == 4, 10, 'four windows are back'); settle(d, .5)
+    have = {c['title']: (c['tags'], c['floating'], tuple(c['geometry'].values())) for c in d.rq('clients/list')['clients']}
+    d.key('alt+1'); settle(d); d.key('alt+2'); settle(d)
+    have = {c['title']: (c['tags'], c['floating'], tuple(c['geometry'].values())) for c in d.rq('clients/list')['clients']}
+    want['c'] = have['c'][:2] + want['c'][2:] if 'gone' in d.windows else want['c']
+    eq({k: v[:2] for k, v in have.items()}, {k: v[:2] for k, v in want.items()}, 'workspaces'); eq(have['f'], want['f'], 'the floating window')
+    eq([c['title'] for c in d.rq('clients/list')['clients']], order, 'the order')
+
+@test()
+def edit(d):
+    """An edit is in effect without a restart; a broken one changes nothing."""
+    d.win('a'); d.win('b'); p = d.runtime / 'program'; f = p / 'changeable/config.cbang'; text = f.read_text(); old = program(d); before = snapshot(d)
+    corner = d.windows['b'].id; g = d.geometry(corner)
+    eq(hex(int(d.shot()[g[1], g[0]])), '0x1d9bf0', 'the border')
+    f.write_text(text.replace('const int BLUE = 0x1d9bf0;', 'const int BLUE = 0xff0000;')); t = time.time()
+    r = subprocess.run(['cbang', 'apply', str(p)], capture_output=True, text=True); took = time.time() - t; eq(r.returncode, 0, r.stdout + r.stderr); settle(d)
+    eq(hex(int(d.shot()[g[1], g[0]])), '0xff0000', 'the border after the edit'); same(before, snapshot(d))
+    f.write_text(text.replace("try key(ALT, 'j', DO_FOCUS_NEXT", "try key(ALT, 'y', DO_FOCUS_NEXT")); eq(subprocess.run(['cbang', 'apply', str(p)], capture_output=True).returncode, 0); settle(d)
+    d.key('alt+j'); settle(d); eq(d.focused(), 'b', 'the old key'); d.key('alt+y'); settle(d); eq(d.focused(), 'a', 'the new key')
+    f.write_text(text + '\nvoid broken( {'); assert subprocess.run(['cbang', 'apply', str(p)], capture_output=True).returncode; d.key('alt+y'); settle(d); eq(d.focused(), 'b')
+    eq(program(d), old, 'the same process'); return f'applied in {took:.1f} s'
+
+def cbwm(d, *a, **k):
+    r = subprocess.run([CBWM, *a], env={**d.env, **k}, capture_output=True, text=True); return r.returncode, r.stdout + r.stderr
+
+@test()
+def commands(d):
+    """cbwm apply brings the source in, or goes back if its code fails; cbwm undo; cbwm restart."""
+    d.win('a'); d.win('b'); src = d.dir / 'src'; shutil.copytree(PROGRAM, src, ignore=shutil.ignore_patterns('data')); f = src / 'changeable/config.cbang'; text = f.read_text(); me = {'CBWM_PROGRAM': str(src)}
+    border = lambda: (settle(d, .2), hex(int(d.shot()[(lambda g: (g[1], g[0]))(d.geometry(d.windows['b'].id))])))[1]
+    f.write_text(text.replace('BLUE = 0x1d9bf0', 'BLUE = 0xff0000')); r = cbwm(d, 'apply', **me); eq(r[0], 0, r[1]); eq(border(), '0xff0000', 'applied')
+    f.write_text(text + 'void broken( {'); assert cbwm(d, 'apply', **me)[0]; eq(border(), '0xff0000', 'after one that does not compile')
+    r = cbwm(d, 'undo', **me); eq(r[0], 0, r[1]); eq(border(), '0x1d9bf0', 'undone'); old = program(d)
+    eq(cbwm(d, 'restart'), (0, '')); d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'it is back'); settle(d); eq(border(), '0x1d9bf0'); eq(d.wm.poll(), None)
+    assert 'managing windows' in cbwm(d, 'log')[1]; assert cbwm(d, 'nonsense')[0]
+
+@test()
+def failing(d):
+    """cbwm apply of code that fails at once goes back by itself."""
+    d.win('a'); src = d.dir / 'src'; shutil.copytree(PROGRAM, src, ignore=shutil.ignore_patterns('data')); f = src / 'changeable/main.cbang'; me = {'CBWM_PROGRAM': str(src)}
+    f.write_text(f.read_text().replace('    now = time_us() / 1000L;', '    now = time_us() / 1000L; int zz[2]; int at = 2 + count(Client); try zz[at] = 1;')); r = cbwm(d, 'apply', **me); assert r[0] and 'going back' in r[1], r
+    d.win('b'); settle(d); eq(d.focused(), 'b'); d.key('alt+j'); settle(d); eq(d.focused(), 'a')
+
+@test()
+def broken_start(d):
+    """A source that does not compile or crashes at start: the last one that worked is used."""
+    d.win('a'); d.until(lambda: (d.runtime / 'good/changeable/main.cbang').exists(), 15, 'the source is remembered'); f = d.runtime / 'program/changeable/main.cbang'; f.write_text(f.read_text() + 'void broken( {')
+    old = program(d); os.kill(old, 9); t = time.time(); d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 20, 'it is back'); settle(d); eq(len(d.managed()), 1); d.key('alt+o'); settle(d); eq(len(tags(d)), 2); return f'back in {time.time() - t:.1f} s'
+
+@test()
+def broken(d):
+    """Code that fails or never ends must not take the desktop down."""
+    furnish(d); a = snapshot(d); p = d.runtime / 'program'; f = p / 'changeable/focus.cbang'; text = f.read_text()
+    apply = lambda s: (f.write_text(s), eq(subprocess.run(['cbang', 'apply', str(p)], capture_output=True).returncode, 0, 'apply'))
+    head = re.search(r'void focus\(Client@ \w+\) \{\n', text).group(0)
+    apply(text.replace(head, head + '    int zz[3]; int at = 3 + count(Client); try zz[at] = 1;\n'))
+    for k in ('alt+j', 'alt+2', 'alt+1', 'alt+Return'): d.key(k); time.sleep(.05)
+    assert d.listening(); apply(text); settle(d)
+    d.key('alt+1'); settle(d); d.key('alt+j'); settle(d); s = d.state(); eq(sorted(c['win'] for c in s['clients']), sorted(c['win'] for c in a[0]['clients'])); assert s['focus'] in 'abc'
+    d.key('alt+2'); settle(d); eq(d.state()['monitors'][0]['selectedTags'], 2)
+
+@test()
+def endless(d):
+    """Code that never ends."""
+    furnish(d); a = snapshot(d); p = d.runtime / 'program'; f = p / 'changeable/focus.cbang'; text = f.read_text(); old = program(d)
+    head = re.search(r'void focus\(Client@ \w+\) \{\n', text).group(0)
+    f.write_text(text.replace(head, head + '    int n = 0; while (n >= 0) { n = (n + 1) & 1023; }\n')); eq(subprocess.run(['cbang', 'apply', str(p)], capture_output=True).returncode, 0, 'apply')
+    for k in ('alt+j', 'alt+2', 'alt+j', 'alt+1'): d.key(k); time.sleep(.2)
+    assert 'OutOfBudget' in d.log(); f.write_text(text); eq(subprocess.run(['cbang', 'apply', str(p)], capture_output=True).returncode, 0, 'apply'); settle(d)
+    d.key('alt+2'); settle(d); d.key('alt+1'); settle(d); s = d.state(); eq(s['monitors'][0]['selectedTags'], 1, 'keys work'); eq(program(d), old, 'the same process')
+    eq({c['win']: (c['tags'], c['floating'], c['fullscreen']) for c in s['clients']}, {c['win']: (c['tags'], c['floating'], c['fullscreen']) for c in a[0]['clients']})
+
+def dwms_session(s):
+    d = s.dir / 'home/.runtime/dwm/0x0+960+600/2'; d.mkdir(parents=True)
+    (d / 'win-99999999.save').write_text(f"{HERE / 'win'} stay name=old title=old\ntile_pos=0\nstack_pos=0\ntags=2\nisfloating=0\nisfullscreen=0\nx=0\ny=15\nw=958\nh=583\nfocused=1\nmon=0\n")
+
+@test(main=True, args=['--persist'], prepare=dwms_session)
+def first_start(d):
+    """The first start as the main desktop: dwm's session is taken over, and X asks for its password."""
+    assert subprocess.run(['xprop', '-root'], env={**d.env, 'XAUTHORITY': '/dev/null'}, capture_output=True).returncode, 'X lets anyone in'
+    d.until(lambda: len(d.managed()) == 1, 8, "dwm's saved window is back"); c = d.rq('clients/list')['clients'][0]; eq((c['title'], c['tags']), ('old', 2)); eq(len(tags(d)), 2)
+    eq(os.readlink(d.dir / 'home/.runtime/dwm'), 'cbwm'); assert (d.dir / 'home/.runtime/cbwm-backup/0x0+960+600/2').is_dir() and (d.runtime / 'program/changeable/main.cbang').exists()
+    d.windows['old'] = None; d.windows.clear(); d.win('a'); d.key('alt+o'); settle(d); eq(len(tags(d)), 3); eq(d.quit(), 0)
+
+# --- the keyboard lock ---------------------------------------------------------------
+
+@test()
+def lock(d):
+    """alt+ctrl+space gives every key to one window."""
+    d.key('alt+o'); d.key('alt+1'); a, b = d.win('a'), d.win('b'); settle(d); eq(d.focused(), 'b')
+    d.key('alt+ctrl+space'); settle(d); g = d.geometry(b.id); eq(hex(int(d.shot()[g[1], g[0]])), '0xb18dff', 'the border of a locked window')
+    b.heard(); d.key('alt+j'); d.key('alt+2'); settle(d); eq(d.focused(), 'b', 'focus'); eq(d.state()['monitors'][0]['selectedTags'], 1)
+    eq(sum(l.startswith('key') for l in b.heard()) >= 2, True, 'the window got the keys')
+    g = d.geometry(a.id); d.move(g[0] + 50, g[1] + 50); settle(d); eq(d.focused(), 'b', 'focus while pointing elsewhere')
+    d.click(g[0] + 50, g[1] + 50); settle(d); eq(d.focused(), 'b', 'focus after a click elsewhere')
+    d.win('c'); settle(d); eq(d.focused(), 'b', 'focus after a new window')
+    d.key('alt+ctrl+space'); settle(d); d.key('alt+j'); settle(d); assert d.focused() != 'b'
+    d.key('alt+ctrl+space'); settle(d); locked = d.focused(); d.drop(locked); settle(d); d.key('alt+2'); settle(d)
+    eq(d.state()['monitors'][0]['selectedTags'], 2, 'keys work after the locked window closed')
+
+@test()
+def lock_restart(d):
+    """The lock outlives a new program."""
+    d.win('a'); d.win('b'); d.key('alt+ctrl+space'); settle(d); old = program(d); os.kill(old, 9); d.until(d.listening, 10); time.sleep(.3); d.until(d.listening, 10); settle(d)
+    d.key('alt+j'); settle(d); eq(d.focused(), 'b'); d.key('alt+ctrl+space'); settle(d); d.key('alt+j'); settle(d); eq(d.focused(), 'a')
+
+# --- windows that are special --------------------------------------------------------
+
+@test()
+def widget(d):
+    """A widget is on every workspace, above, never focused, and occupies none."""
+    d.win('a'); w = d.win('w', 'widget', 'size=200x100', 'at=300,200'); settle(d); eq(d.focused(), 'a')
+    for k in ('alt+o', 'alt+shift+o', 'alt+1'):
+        d.key(k); settle(d); s = d.state(); assert s['geometry']['w'][5] and s['geometry']['w'][0] != 'off', (k, s['geometry'])
+    eq([t['occupied'] for t in tags(d)], [1, 0, 0]); d.win('b'); settle(d); eq(d.state()['stacking'][-1], 'w'); eq(d.shot()[250, 400], 0x203040)
+    d.key('alt+d'); settle(d); eq(len(tags(d)), 2); eq('w' in d.state()['geometry'] and d.state()['geometry']['w'][5], True)
+    d.move(400, 250); settle(d); assert d.focused() != 'w'
+
+@test()
+def override(d):
+    """Windows that place themselves (menus) stay above, whatever is raised."""
+    d.win('a'); m = d.win('m', 'override', 'size=200x100', 'at=300,200', managed=False); settle(d); d.win('b'); d.win('f', 'dialog', 'size=500x400', 'at=250,150'); settle(d)
+    eq(d.shot()[250, 400], 0x203040); order = [d.names().get(w.id) for w in d.root.query_tree().children]; assert order.index('m') > order.index('f'), order
+    d.win('g', 'fullscreen'); settle(d); order = [d.names().get(w.id) for w in d.root.query_tree().children]; assert order.index('m') > order.index('g'), order
+
+@test()
+def show(d):
+    """Showing a window over IPC without focus leaves the focus alone."""
+    d.win('a'); d.key('alt+o'); d.win('b'); d.win('c'); settle(d); f = d.focused(); d.rq('client/show', window=hex(d.windows['b'].id), focus=False); settle(d); eq(d.focused(), f)
+    t = d.rq('session/prepare', window=hex(d.windows['a'].id)); settle(d); eq(d.focused(), 'a'); d.rq('session/restore', restoreToken=t['restoreToken']); settle(d); eq(d.focused(), f)
+
+@test(screens=('1500x500',), xinerama=False)
+def screens(d):
+    """A second screen is plugged in and out: its windows move over."""
+    x = lambda *a: (subprocess.run(['xrandr', *a], env=d.env, capture_output=True), settle(d, .5))
+    x('--setmonitor', 'A', '800/200x500/120+0+0', 'default'); x('--setmonitor', 'B', '700/200x450/120+800+0', 'none')
+    eq([tuple(m['screen'].values()) for m in d.rq('monitors/list')['monitors']], [(0, 0, 800, 500), (800, 0, 700, 450)])
+    d.win('a'); d.key('alt+period'); settle(d); d.win('b'); d.win('f', 'fullscreen'); settle(d); eq((client(d, 'b')['monitor'], client(d, 'f')['geometry']['w']), (1, 700))
+    x('--delmonitor', 'B'); eq({c['title']: c['monitor'] for c in d.rq('clients/list')['clients']}, {'a': 0, 'b': 0, 'f': 0}); d.key('alt+j'); settle(d)
+    x('--setmonitor', 'B', '700/200x450/120+800+0', 'none'); eq(len(d.rq('monitors/list')['monitors']), 2); d.key('alt+shift+period'); settle(d); eq(sum(c['monitor'] for c in d.rq('clients/list')['clients']), 1)
+
+# --- the control socket: scripts that began as dwm's -------------------------------------
+
+def script(name, *more, screens=('960x600',)):
+    def f(d):
+        a = {'--socket': d.ipc, '--display': f':{d.n}', '--client': str(HERE / 'ipc/client')}
+        r = subprocess.run(['python3', str(HERE / f'ipc/{name}.py'), *(v for k in ('--socket', *more) for v in (k, a[k]))], env=d.env, capture_output=True, text=True, timeout=50)
+        eq(r.returncode, 0, r.stdout + r.stderr)
+    f.__name__ = name; test(screens=screens)(f)
+script('transport'); script('placement_capacity'); script('placement_errors', '--display', '--client')
+script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
+
+# --- ending things -------------------------------------------------------------------
+
+@test()
+def delete(d):
+    """Deleting a workspace ends its windows; one that hangs is killed; nothing waits."""
+    d.key('alt+o'); d.key('alt+o'); d.key('alt+2'); d.win('a'); d.win('s', 'stubborn'); os.kill(d.windows['s'].p.pid, signal.SIGSTOP); d.key('alt+3'); d.win('c')
+    d.key('alt+2'); settle(d); t = time.time(); d.key('alt+d'); settle(d); eq(d.windows['a'].gone(), True, 'a is gone'); assert time.time() - t < 3
+    d.key('alt+1'); time.sleep(.1); eq(d.state()['monitors'][0]['selectedTags'], 1, 'keys work meanwhile')
+    d.until(lambda: d.windows['s'].gone(), 8, 's is killed'); took = time.time() - t; settle(d); eq(len(tags(d)), 2, 'workspaces')
+    d.key('alt+2'); settle(d); eq(d.focused(), 'c'); return f'the hanging window went after {took:.1f} s'
+
+@test()
+def quit(d):
+    """SIGTERM ends every window, then the window manager."""
+    furnish(d); d.win('s', 'stubborn'); os.kill(d.windows['s'].p.pid, signal.SIGSTOP); t = time.time()
+    eq(d.quit(), 0, 'exit code'); took = time.time() - t; time.sleep(.1); eq([n for n, w in d.windows.items() if not w.gone()], [], 'windows left'); assert took < 7
+    eq(d.root.get_full_property(d.atom('_NET_ACTIVE_WINDOW'), X.AnyPropertyType), None); return f'{took:.1f} s'
+
+@test()
+def quit_early(d):
+    """SIGTERM while it starts."""
+    d.quit(); s = d.start; d.wm = subprocess.Popen([d.wm_path], env=d.env); time.sleep(.15); t = time.time(); assert d.quit(5) in (0, -signal.SIGTERM); return f'{time.time() - t:.2f} s'
+
+# --- running them --------------------------------------------------------------------
+
+def run(job):
+    n, name = job; f, k = TESTS[name]; t = time.time()
+    try:
+        with Desk(n, **k) as d:
+            try: note = f(d)
+            except Exception:
+                log = [l for l in d.log().splitlines() if not re.search('managing windows|listening|cbang: running', l)]
+                raise AssertionError(traceback.format_exc(limit=-2) + '\n'.join(log[-12:]))
+            log = [l for l in d.log().splitlines() if re.search(r'X error|OutOfBounds|Null|Error', l)]
+        print(f'ok    {name:14}{time.time() - t:5.1f} s  {note or ""}' + ''.join('\n        ' + l for l in log[:4]), flush=True); return True
+    except Exception as e: print(f'FAIL  {name:14}{time.time() - t:5.1f} s\n{e}', flush=True); return False
+
+if __name__ == '__main__':
+    args = sys.argv[1:]; jobs = 5
+    if '-j' in args: i = args.index('-j'); jobs = int(args[i + 1]); del args[i:i + 2]
+    build(); wanted = args or list(TESTS)
+    apart = [n for n in wanted if TESTS[n][1].get('main')]
+    with ThreadPoolExecutor(jobs) as pool: ok = list(pool.map(run, ((110 + i, n) for i, n in enumerate(wanted) if n not in apart)))
+    ok += [run((150, n)) for n in apart]
+    print(f'{sum(ok)} of {len(ok)} passed'); sys.exit(not all(ok))

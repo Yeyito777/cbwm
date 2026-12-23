@@ -96,7 +96,8 @@ Told told_from(int what) {
         case 13: return P_CWD;
         case 14: return P_STATUS;
         case 15: return P_RESOURCES;
-        default: return P_OLD_STATE;
+        case 16: return P_OLD_STATE;
+        default: return P_OLD_LIST;
     }
 }
 
@@ -237,7 +238,7 @@ void on_error(int at) {
     int code = try xin[at + 1];
     int op = try xin[at + 10];
     // Windows come and go while requests about them are under way.
-    if (code == 3 || code == 9 || (code == 8 && (op == 42 || op == 12)) || (code == 10 && (op == 28 || op == 33))) { return; }
+    if (code == 3 || code == 9 || (code == 8 && (op == 42 || op == 12)) || (code == 10 && (op == 28 || op == 33)) || (code == 2 && op == 113)) { return; }
     print("X error", code, "request", op, "resource", try get_int(xin, at + 4));
 }
 

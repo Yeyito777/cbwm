@@ -11,6 +11,7 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/random.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -32,8 +33,9 @@ typedef struct {
 	size_t len, cap;
 } Buf;
 
-static char runtime[PATHMAX];  /* sessions, the log, the last good program */
-static char program[PATHMAX];  /* the C! program's directory */
+char runtime[PATHMAX];         /* sessions, the log, the last good program */
+char program[PATHMAX];         /* the C! program's directory */
+static int nested;             /* a desktop inside another: it has a runtime directory of its own */
 static char sockpath[108];
 static char socketdir[PATHMAX];
 static char ipcpath[108];
@@ -165,7 +167,7 @@ displayname(char *clean, size_t size)
 	clean[i] = '\0';
 }
 
-static int
+int
 isprogram(const char *dir)
 {
 	char path[PATHMAX];
@@ -173,46 +175,56 @@ isprogram(const char *dir)
 	return withpath(path, sizeof path, "%s/changeable/main.cbang", dir) && access(path, R_OK) == 0;
 }
 
-/* The program somebody edits is one directory; a nested desktop (it has its
- * own runtime directory) runs a copy, so a change can be tried there first. */
+/* The directory somebody edits. */
+void
+findsource(char *source, size_t size)
+{
+	const char *over = getenv("CBWM_PROGRAM");
+	char to[PATHMAX];
+
+	if (over && *over)
+		withpath(source, size, "%s", over);
+	else
+		withpath(source, size, "%s/.config/cbwm", home());
+	if (isprogram(source))
+		return;
+	if (!isprogram(PREFIX "/share/cbwm"))
+		die("no program in %s or " PREFIX "/share/cbwm", source);
+	makedirs(source);
+	withpath(to, sizeof to, "%s/changeable", source);
+	if (!copytree(PREFIX "/share/cbwm/changeable", to))
+		die("cannot copy " PREFIX "/share/cbwm to %s", source);
+}
+
+/* What runs is a copy of what somebody edits, so that a half-finished edit is
+ * in nobody's way: `cbwm apply` brings changes in. A nested desktop begins
+ * with what the main one runs, unless it was given a program. */
 static void
-findprogram(int nested)
+findprogram(void)
 {
 	const char *over = getenv("CBWM_PROGRAM");
 	char source[PATHMAX], from[PATHMAX], to[PATHMAX];
 
-	if (over && *over)
-		withpath(source, sizeof source, "%s", over);
-	else
-		withpath(source, sizeof source, "%s/.config/cbwm", home());
-	if (!isprogram(source)) {
-		if (!isprogram(PREFIX "/share/cbwm"))
-			die("no program in %s or " PREFIX "/share/cbwm", source);
-		makedirs(source);
-		withpath(to, sizeof to, "%s/changeable", source);
-		if (!copytree(PREFIX "/share/cbwm/changeable", to))
-			die("cannot copy " PREFIX "/share/cbwm to %s", source);
-	}
-	if (!nested) {
-		withpath(program, sizeof program, "%s", source);
+	if (isprogram(program) && (handedover || !nested))
 		return;
-	}
-	withpath(program, sizeof program, "%s/program", runtime);
-	withpath(to, sizeof to, "%s/changeable", program);
+	withpath(source, sizeof source, "%s/.runtime/cbwm/program", home());
+	if (!nested || (over && *over) || !isprogram(source))
+		findsource(source, sizeof source);
 	withpath(from, sizeof from, "%s/changeable", source);
-	if (handedover && isprogram(program))
-		return;
+	withpath(to, sizeof to, "%s/changeable", program);
 	removetree(to);
 	if (!copytree(from, to))
 		die("cannot copy %s to %s", from, to);
 	/* and what was built from it, so that it starts without compiling */
-	withpath(to, sizeof to, "%s/binary", program);
 	withpath(from, sizeof from, "%s/binary", source);
+	withpath(to, sizeof to, "%s/binary", program);
 	removetree(to);
 	copytree(from, to);
 }
 
-static const char *
+/* The one installed with this program, so that a new cbang elsewhere changes
+ * nothing here until the next `make install`. */
+const char *
 cbang(void)
 {
 	static char path[PATHMAX];
@@ -220,6 +232,8 @@ cbang(void)
 
 	if (over && *over)
 		return over;
+	if (access(PREFIX "/lib/cbwm/cbang", X_OK) == 0)
+		return PREFIX "/lib/cbwm/cbang";
 	for (p = dirs ? dirs : ""; *p; p = *q ? q + 1 : q) {
 		q = strchrnul(p, ':');
 		if (withpath(path, sizeof path, "%.*s/cbang", (int)(q - p), p) && access(path, X_OK) == 0)
@@ -469,7 +483,7 @@ request(const char *p, size_t len)
 	case 'r': a = text(&p, stop); filerename(a, text(&p, stop)); break;
 	case 'u': fileunlink(text(&p, stop)); break;
 	case 'd': fileremovetree(text(&p, stop)); break;
-	case 'p': fileprune(text(&p, stop)); break;
+	case 'p': a = text(&p, stop); fileprune(a, p, (size_t)(stop - p)); break;
 	case 's': session(); break;
 	case 'f': v = number(&p, stop); font(v / 1000.0, text(&p, stop)); break;
 	case 'g': glyph(number(&p, stop)); break;
@@ -575,10 +589,11 @@ startholder(void)
 	if (holder)
 		return;
 	prctl(PR_SET_PDEATHSIG, SIGTERM);
+	setrlimit(RLIMIT_CORE, &(struct rlimit){ 0 }); /* a crash must not wait for a core dump */
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK, &none, NULL);
 	signal(SIGPIPE, SIG_DFL);
-	execl(cbang(), "cbang", "--headless", "--many", dir, "--", sockpath, (char *)NULL);
+	execl(cbang(), "cbang", "--headless", "--fps", "2000", "--many", dir, "--", sockpath, (char *)NULL);
 	fprintf(stderr, "cbwm: cannot run %s: %s\n", cbang(), strerror(errno));
 	_exit(127);
 }
@@ -657,54 +672,81 @@ become(void)
 		setenv("CBWM_HANDOVER", path, 1);
 	}
 	setenv("DWM_RESTART", "1", 1);
+	args[0] = "cbwm";
 	execv(exepath, args);
 	note("cannot start %s again: %s", exepath, strerror(errno));
 	die("restart failed");
 }
 
+/* Where the session, the log and the running program are. */
+void
+setruntime(void)
+{
+	const char *rt = getenv("DWM_RUNTIME_DIR");
+
+	nested = rt && *rt;
+	if (nested)
+		withpath(runtime, sizeof runtime, "%s", rt);
+	else
+		withpath(runtime, sizeof runtime, "%s/.runtime/cbwm", home());
+	if (!withpath(program, sizeof program, "%s/program", runtime))
+		die("the path to %s is too long", runtime);
+}
+
 static void
 setpaths(void)
 {
-	const char *rt = getenv("DWM_RUNTIME_DIR"), *xdg = getenv("XDG_RUNTIME_DIR"), *over = getenv("DWM_IPC_SOCKET");
-	char display[64], old[PATHMAX], backup[PATHMAX], log[PATHMAX], prev[PATHMAX];
-	int nested = rt && *rt, fd;
+	const char *xdg = getenv("XDG_RUNTIME_DIR"), *over = getenv("DWM_IPC_SOCKET");
+	char display[64], path[PATHMAX], old[PATHMAX], pid[24];
 	struct stat st;
+	int fd;
 
 	displayname(display, sizeof display);
-	if (nested)
-		withpath(runtime, sizeof runtime, "%s", rt);
-	else {
-		withpath(runtime, sizeof runtime, "%s/.runtime/cbwm", home());
-		withpath(old, sizeof old, "%s/.runtime/dwm", home());
-		/* take over dwm's sessions; the link lets dwm take them back */
-		if (lstat(runtime, &st) != 0 && lstat(old, &st) == 0 && S_ISDIR(st.st_mode)
-		&& rename(old, runtime) == 0 && symlink("cbwm", old) != 0)
-			fprintf(stderr, "cbwm: cannot link %s\n", old);
-	}
+	setruntime();
+	/* take over dwm's sessions; the link lets dwm take them back */
+	withpath(old, sizeof old, "%s/.runtime/dwm", home());
+	if (!nested && lstat(runtime, &st) != 0 && lstat(old, &st) == 0 && S_ISDIR(st.st_mode)
+	&& rename(old, runtime) == 0 && symlink("cbwm", old) != 0)
+		fprintf(stderr, "cbwm: cannot link %s\n", old);
 	if (!makedirs(runtime))
 		die("cannot make %s: %s", runtime, strerror(errno));
 	if (persist && !handedover) {
-		withpath(backup, sizeof backup, "%s-backup", runtime);
-		removetree(backup);
-		copytree(runtime, backup);
+		withpath(path, sizeof path, "%s-backup", runtime);
+		removetree(path);
+		copysessions(runtime, path);
 	}
-	withpath(log, sizeof log, "%s/cbwm.log", runtime);
-	withpath(prev, sizeof prev, "%s/cbwm.log.1", runtime);
+	withpath(path, sizeof path, "%s/cbwm.log", runtime);
+	withpath(old, sizeof old, "%s/cbwm.log.1", runtime);
 	if (!handedover)
-		rename(log, prev);
-	if ((fd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600)) >= 0) {
+		rename(path, old);
+	if ((fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600)) >= 0) {
 		dup2(fd, STDOUT_FILENO);
 		dup2(fd, STDERR_FILENO);
 		close(fd);
 	}
+	withpath(path, sizeof path, "%s/pid", runtime);
+	snprintf(pid, sizeof pid, "%d\n", (int)getpid());
+	writeto(path, pid, strlen(pid), 0600);
 	withpath(socketdir, sizeof socketdir, "%s", xdg && *xdg ? xdg : nested ? runtime : "/tmp");
 	if (!withpath(sockpath, sizeof sockpath, "%s/cbwm-%s.starter", socketdir, display))
 		die("the path to %s is too long", socketdir);
 	if (over && *over ? !withpath(ipcpath, sizeof ipcpath, "%s", over)
 	                  : !withpath(ipcpath, sizeof ipcpath, "%s/dwm-%s.sock", xdg && *xdg ? xdg : "/tmp", display))
 		die("the path to the IPC socket is too long");
-	findprogram(nested);
+	findprogram();
 }
+
+static const char usage[] =
+	"cbwm [-p|--persist]  manage the windows of $DISPLAY; with -p, bring back those of last time\n"
+	"cbwm -v              the version\n"
+	"\n"
+	"The running one:\n"
+	"cbwm apply           bring in the source as it is now (~/.config/cbwm/changeable)\n"
+	"cbwm undo            the version before the last apply; again to return\n"
+	"cbwm check           compile the source only\n"
+	"cbwm restart         start again from the installed binary, windows stay\n"
+	"cbwm log             what it wrote since it was started\n"
+	"cbwm status|errors|perf|dump [NAME ...]  as `cbang` does for the running program\n";
 
 int
 main(int argc, char *argv[])
@@ -717,6 +759,11 @@ main(int argc, char *argv[])
 	ssize_t n;
 	pid_t pid;
 
+	if (argc > 1 && argv[1][0] != '-') {
+		if ((status = command(argc - 1, argv + 1)) < 0)
+			fputs(usage, stderr);
+		return status < 0 ? 1 : status;
+	}
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-v")) {
 			puts("cbwm-1.0");
@@ -724,8 +771,8 @@ main(int argc, char *argv[])
 		} else if (!strcmp(argv[i], "-p") || !strcmp(argv[i], "--persist"))
 			persist = 1;
 		else {
-			fputs("usage: cbwm [-v] [-p|--persist]\n", stderr);
-			return 1;
+			fputs(usage, !strcmp(argv[i], "-h") || !strcmp(argv[i], "--help") ? stdout : stderr);
+			return strcmp(argv[i], "-h") && strcmp(argv[i], "--help");
 		}
 	}
 	args = argv;
@@ -749,6 +796,7 @@ main(int argc, char *argv[])
 	sigaddset(&mask, SIGCHLD);
 	sigprocmask(SIG_BLOCK, &mask, NULL);
 	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, SIG_DFL); /* dwm, which this can take over from, ignores it */
 	sigs = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
 	filesstart();
 	opensocket();
@@ -802,6 +850,12 @@ main(int argc, char *argv[])
 			withpath(to, sizeof to, "%s/changeable", good);
 			removetree(to);
 			copytree(from, to);
+			/* what was compiled is kept by its content, so one place does for both */
+			withpath(from, sizeof from, "%s/binary", good);
+			withpath(to, sizeof to, "%s/binary", program);
+			removetree(from);
+			if (symlink(to, from) != 0)
+				note("cannot link %s", from);
 			saved = 1;
 		}
 	}

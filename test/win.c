@@ -2,7 +2,7 @@
  *
  * win [name=N] [title=T] [class=C] [size=WxH] [at=X,Y] [min=WxH] [max=WxH] [inc=WxH]
  *     [base=WxH] [aspect=A/B-C/D] [transient=ID] [colour=RRGGBB] [dialog] [stubborn] [noinput]
- *     [takefocus] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
+ *     [stay]: live on without a stdin [takefocus] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
  * It prints its window's number, then a line per thing that happens to it. */
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -55,7 +55,7 @@ main(int n, char **v)
 	XClassHint ch;
 	XSetWindowAttributes a = { 0 };
 	const char *s, *name = (s = opt(n, v, "name")) ? s : "win", *title = (s = opt(n, v, "title")) ? s : name;
-	int x = 0, y = 0, b = 0, ww = 200, hh = 150, stubborn = opt(n, v, "stubborn") != NULL;
+	int x = 0, y = 0, b = 0, ww = 200, hh = 150, stubborn = opt(n, v, "stubborn") != NULL, stay = opt(n, v, "stay") != NULL, in = 0;
 	char line[1024], *arg;
 	size_t fill = 0;
 
@@ -124,7 +124,7 @@ main(int n, char **v)
 	printf("%lu\n", w);
 	fflush(stdout);
 	for (;;) {
-		struct pollfd p[2] = { { .fd = ConnectionNumber(d), .events = POLLIN }, { .fd = 0, .events = POLLIN } };
+		struct pollfd p[2] = { { .fd = ConnectionNumber(d), .events = POLLIN }, { .fd = in, .events = POLLIN } };
 		while (XPending(d)) {
 			XEvent e;
 			XNextEvent(d, &e);
@@ -151,8 +151,12 @@ main(int n, char **v)
 			ssize_t got = read(0, line + fill, sizeof line - 1 - fill);
 			char *nl;
 			int q[4] = { 0 };
-			if (got <= 0)
+			if (got <= 0 && !stay)
 				return 0;
+			if (got <= 0) {
+				in = -1;
+				continue;
+			}
 			line[fill += (size_t)got] = '\0';
 			while ((nl = strchr(line, '\n'))) {
 				*nl = '\0';

@@ -1,0 +1,63 @@
+#!/bin/sh
+# Launch a GUI command whose windows go to a workspace of their own (doc/agents.md).
+# Usage: dwm-ai-launch --token TOKEN [--label LABEL] [--policy POLICY] -- command [args...]
+
+set -eu
+
+usage() {
+    cat <<'EOF'
+Usage: dwm-ai-launch --token TOKEN [--label LABEL] [--policy POLICY] -- command [args...]
+
+Examples:
+  dwm-ai-launch --token xenv:demo --label "xenv: demo" -- Xephyr :1
+  dwm-ai-launch --token vm:devbox --label "vm: devbox" -- virt-viewer --connect qemu:///system devbox
+EOF
+}
+
+token=
+label=
+policy=autodelete-pristine
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --token)
+            [ "$#" -ge 2 ] || { echo "dwm-ai-launch: --token requires a value" >&2; exit 1; }
+            token=$2
+            shift 2
+            ;;
+        --label)
+            [ "$#" -ge 2 ] || { echo "dwm-ai-launch: --label requires a value" >&2; exit 1; }
+            label=$2
+            shift 2
+            ;;
+        --policy)
+            [ "$#" -ge 2 ] || { echo "dwm-ai-launch: --policy requires a value" >&2; exit 1; }
+            policy=$2
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            echo "dwm-ai-launch: unknown argument: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
+
+[ -n "$token" ] || { echo "dwm-ai-launch: --token is required" >&2; exit 1; }
+[ "$#" -gt 0 ] || { echo "dwm-ai-launch: command is required" >&2; exit 1; }
+[ -n "$label" ] || label=$token
+
+export DWM_AI_TAG=1
+export DWM_AI_TOKEN=$token
+export DWM_AI_LABEL=$label
+export DWM_AI_POLICY=$policy
+
+exec "$@"
