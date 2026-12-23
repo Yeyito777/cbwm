@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cbwm's own tests, each on a desktop of its own. test_wm.py [NAME...] [-j N]"""
+"""cbwm's own tests, each on a desktop of its own. test_wm.py [NAME... | -NAME...] [-j N]"""
 import copy, sys, traceback
 from concurrent.futures import ThreadPoolExecutor
 from desk import *
@@ -185,6 +185,18 @@ def lock_restart(d):
     d.win('a'); d.win('b'); d.key('alt+ctrl+space'); settle(d); old = program(d); os.kill(old, 9); d.until(d.listening, 10); time.sleep(.3); d.until(d.listening, 10); settle(d)
     d.key('alt+j'); settle(d); eq(d.focused(), 'b'); d.key('alt+ctrl+space'); settle(d); d.key('alt+j'); settle(d); eq(d.focused(), 'a')
 
+# --- the mouse ------------------------------------------------------------------------
+
+@test()
+def quick_click(d):
+    """alt+click without a pause must not leave the window stuck to the pointer."""
+    a = d.win('a', 'dialog', 'size=300x200', 'at=100,100'); d.win('b', 'dialog', 'size=300x200', 'at=500,100'); settle(d)
+    for i in range(20):
+        g = d.geometry((a if i % 2 else d.windows['b']).id); x, y = g[0] + 50, g[1] + 50
+        xtest.fake_input(d.d, X.MotionNotify, x=x, y=y); d.hold('alt'); xtest.fake_input(d.d, X.ButtonPress, 1); xtest.fake_input(d.d, X.ButtonRelease, 1); d.release('alt'); time.sleep(.05)
+        d.move(x + 30, y + 90); time.sleep(.05); eq(d.geometry((a if i % 2 else d.windows['b']).id), g, f'the window after click {i}'); d.move(940, 590); time.sleep(.03)
+    d.move(150, 150); d.hold('alt'); d.press(1); time.sleep(.1); d.move(250, 250); time.sleep(.1); d.lift(1); d.release('alt'); time.sleep(.1); eq(d.geometry(a.id)[:2], (200, 200), 'a real drag')
+
 # --- windows that are special --------------------------------------------------------
 
 @test()
@@ -231,6 +243,17 @@ def script(name, *more, screens=('960x600',)):
 script('transport'); script('placement_capacity'); script('placement_errors', '--display', '--client')
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
+@test(screens=('800x500', '700x450'))
+def hidden(d):
+    """A window on another workspace stays out of sight, whatever it does to itself."""
+    seen = lambda w: (lambda g: g[0] + g[2] > 0 and g[0] < d.width)(d.geometry(w.id))
+    for k in (None, 'alt+period'):
+        if k: d.key(k); time.sleep(.1)
+        n = 'ab'[bool(k)]; w = d.win(n, 'dialog', 'size=200x100', 'at=50,50'); d.key('alt+o'); d.key('alt+2'); settle(d); eq(seen(w), False, 'to begin with')
+        for line in ('full 1', 'full 0', 'configure 10 10 600 400', 'size 700 300', 'full 1', 'raise', 'hints 250 250 250 250', 'hints 0 0 0 0'):
+            w.say(line); settle(d, .15); eq(seen(w), False, line)
+        w.say('full 0'); w.say('size 333 222'); settle(d); d.key('alt+1'); settle(d); eq(seen(w), True); eq(d.geometry(w.id)[2:4], (333, 222), 'its size when shown'); d.key('alt+2')
+
 # --- ending things -------------------------------------------------------------------
 
 @test()
@@ -248,6 +271,11 @@ def quit(d):
     furnish(d); d.win('s', 'stubborn'); os.kill(d.windows['s'].p.pid, signal.SIGSTOP); t = time.time()
     eq(d.quit(), 0, 'exit code'); took = time.time() - t; time.sleep(.1); eq([n for n, w in d.windows.items() if not w.gone()], [], 'windows left'); assert took < 7
     eq(d.root.get_full_property(d.atom('_NET_ACTIVE_WINDOW'), X.AnyPropertyType), None); return f'{took:.1f} s'
+
+@test()
+def x_dies(d):
+    """Without its X server it ends by itself."""
+    d.win('a'); d.x.kill(); t = time.time(); eq(d.wm.wait(5), 0); return f'{time.time() - t:.2f} s'
 
 @test()
 def quit_early(d):
@@ -271,7 +299,8 @@ def run(job):
 if __name__ == '__main__':
     args = sys.argv[1:]; jobs = 5
     if '-j' in args: i = args.index('-j'); jobs = int(args[i + 1]); del args[i:i + 2]
-    build(); wanted = args or list(TESTS)
+    slow = [a[1:] for a in args if a[0] == '-']; args = [a for a in args if a[0] != '-']      # -NAME: all but that one
+    build(); wanted = args or [n for n in TESTS if n not in slow]
     apart = [n for n in wanted if TESTS[n][1].get('main')]
     with ThreadPoolExecutor(jobs) as pool: ok = list(pool.map(run, ((110 + i, n) for i, n in enumerate(wanted) if n not in apart)))
     ok += [run((150, n)) for n in apart]

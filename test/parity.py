@@ -2,6 +2,7 @@
 """Do the same things to two window managers and compare all that can be seen.
 
 The screens are 75 dpi, because dwm draws characters its font lacks as if they were.
+The status leaves room for a title: dwm shows what was there before if it does not.
 Left out, because cbwm does better on purpose: locking (test_wm.py), windows on every
 workspace, showing a window without focus.
 
@@ -73,7 +74,7 @@ def drag(R):
 def floating(R):
     x, y = R.randint(0, W - 1), R.randint(20, H - 1); return f'float at {x},{y}', lambda d: d.click(x, y, 2, 'alt')
 def status(R):
-    t = R.choice(('status', 'cpu 12% | 14:22', 'ünïcode ✓ → 日本 | 5', 'x' * R.randint(1, 400))); return f'status {t[:20]!r}', lambda d: d.status(t)
+    t = R.choice(('status', 'cpu 12% | 14:22', 'ünïcode ✓ → 日本 | 5', 'x' * R.randint(1, 50))); return f'status {t[:20]!r}', lambda d: d.status(t)
 def ipc(m, args):
     def g(R):
         a = args(R)
@@ -123,7 +124,7 @@ def compare():
 try:
     began = time.time(); first = compare()
     if first: print('at the start:', *first, sep='\n   ')
-    before = []; last = ''; seen = {}
+    before = []; history = []; seen = {}
     for step in range(o.steps):
         if time.time() - began > o.seconds: break
         name, f = R.choices(makers, weights)[0](R)
@@ -135,12 +136,12 @@ try:
         for d in (A, B): d.windows = {k: w for k, w in d.windows.items() if not w.gone()}
         lines = compare() if set(A.windows) == set(B.windows) else [f'windows {set(A.windows) ^ set(B.windows)}']
         if lines and lines != before:
-            bad += 1; print(f'{step - 1} {last}'); print(f'{step} {name}', *[l[:300] for l in lines[:12]], sep='\n   ', flush=True)
+            bad += 1; print(*[f'   ({l})' for l in history[-(14 if o.stop else 1):]], sep='\n'); print(f'{step} {name}', *[l[:300] for l in lines[:12]], sep='\n   ', flush=True)
             if o.stop and seen:
                 now = A.state()
                 for k, v in (('before', seen), ('after', now)): print(f"  {k}:", *[f"{m['selectedTags']} {m['selectedClient']}{'*' if m['focused'] else ''} |" for m in v['monitors']], f"stacking {v['stacking']} clients", *[f"{c['win']}:{c['monitor']}/{c['tags']}{'F' if c['floating'] else ''}{'S' if c['fullscreen'] else ''}" for c in v['clients']])
             if o.stop or bad >= 12: break
-        before = lines; last = name
+        before = lines; history.append(name)
         seen = A.state() if o.stop else {}
     print(f'seed {o.seed}: {step + 1} steps, {bad} differences, {time.time() - began:.0f} s')
     e = [l for l in B.log().splitlines() if not re.search(r'managing windows|listening|cbang: running', l)]

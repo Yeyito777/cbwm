@@ -29,10 +29,10 @@ void tick() {
     if (sconn != 0 && !(try receive_starter())) { quit(); return; }
     if (xconn != 0) {
         if (tcp_state(xconn) == NET_CONNECTING) { tick_wait(1); return; }
-        if (!(try receive_x())) { print("the X server is gone"); try leave(true); return; }
-        handle_x() catch (e) { print("X stream:", e); }
+        if (try receive_x()) { handle_x() catch (e) { print("X stream:", e); } }
+        else { print("the X server is gone"); xconn = 0; xready = false; try leave(true); }
     }
-    if (boot != RUNNING) { step_boot() catch (e) { print("start:", (int)boot, e); } }
+    if (boot != RUNNING && !leaving) { step_boot() catch (e) { print("start:", (int)boot, e); } }
     welcome() catch (e) { print("welcome:", e); try mend(); }
     if (boot == RUNNING) {
         serve_ipc() catch (e) { print("ipc:", e); }
@@ -43,7 +43,12 @@ void tick() {
     }
     if (xconn != 0) { try send_x(); }
     try send_starter();
-    if (leaving && sout_len == 0 && (xout_len == 0 || xconn == 0)) { quit(); return; }
+    if (leaving) {
+        // The X server must have read it all before a successor asks about it.
+        bool done = xconn == 0 || (xout_len == 0 && ask_first == ask_end) || now > leave_until;
+        if (done && sout_len == 0) { quit(); return; }
+        try wake_in(100L);
+    }
     if (xout_len > 0 || sout_len > 0) { try wake_in(1L); }
     tick_wait((int)wait_ms);
 }
@@ -357,6 +362,7 @@ void let_in() {
 bool quitting;               // every program was asked to end
 long quit_until; bool quit_forced;
 bool leaving;                // this process ends once everything is sent
+long leave_until;
 
 void begin_quit() {
     if (quitting) { return; }
@@ -395,6 +401,8 @@ void step_quit() {
 void leave(bool for_good) {
     if (for_good) { try s_begin('q'); try s_end(); }
     leaving = true;
+    leave_until = now + 1000L;
+    if (xready) { try request(43, 0, 1); try ask(ASK_SYNC, 0, null); }
     try wake_in(1L);
 }
 

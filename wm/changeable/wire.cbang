@@ -17,7 +17,7 @@ int screen_mm;       // the screen's height in millimetres
 int screen_px;
 
 enum Question {
-    ASK_NOTHING, ASK_ATOM, ASK_EXTENSION, ASK_SYNC, ASK_KEYMAP, ASK_MODIFIERS, ASK_POINTER,
+    ASK_NOTHING, ASK_ATOM, ASK_EXTENSION, ASK_SYNC, ASK_KEYMAP, ASK_MODIFIERS, ASK_POINTER, ASK_HELD,
     ASK_SCREENS, ASK_TREE, ASK_ATTRIBUTES, ASK_GEOMETRY, ASK_PROPERTY, ASK_OWNER, ASK_GRAB
 }
 
@@ -160,9 +160,10 @@ void place_window(int win, int x, int y, int w, int h) {
     try request(12, 0, 7); try w32(win); try w16(15); try w16(0); try w32(x); try w32(y); try w32(w); try w32(h);
 }
 
+// One that is hidden stays beside the screen, however it changes.
 void place_client(Client@ c) {
     try request(12, 0, 8); try w32(c.win); try w16(31); try w16(0);
-    try w32(c.x); try w32(c.y); try w32(c.w); try w32(c.h); try w32(c.bw);
+    try w32(c.hidden ? full_w(c) * -2 : c.x); try w32(c.y); try w32(c.w); try w32(c.h); try w32(c.bw);
 }
 
 void set_border_width(int win, int w) { try request(12, 0, 4); try w32(win); try w16(16); try w16(0); try w32(w); }

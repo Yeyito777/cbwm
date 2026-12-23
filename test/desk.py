@@ -89,7 +89,8 @@ class Desk:
             s.wm.send_signal(signal.SIGTERM)
             try: s.wm.wait(8)
             except subprocess.TimeoutExpired: s.wm.kill()
-        s.d.close() if hasattr(s, 'd') else None
+        try: s.d.close()
+        except (AttributeError, error.ConnectionClosedError): pass
         s.x.terminate(); s.x.wait(10)
         shutil.rmtree(s.dir, ignore_errors=True)
     def __enter__(s): return s
@@ -193,7 +194,7 @@ class Desk:
         o = {}
         for f in sorted(s.runtime.rglob('*')):
             rel = str(f.relative_to(s.runtime))
-            if rel.split('/')[0] in ('program', 'good') or rel.endswith(('.log', '.log.1', '.sock', '.tmp')): continue
+            if rel.split('/')[0] in ('program', 'good') or rel.endswith(('.log', '.log.1', '.sock', '.tmp', 'pid')): continue
             rel = re.sub(r'-\d+\.save', '-PID.save', rel)
             while rel in o: rel += '+'
             o[rel] = f.read_text(errors='replace').splitlines() if f.is_file() else 'dir'

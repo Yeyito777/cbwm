@@ -303,7 +303,7 @@ void paint_bar(Monitor@ m) {
                 else { try outline(x + spot, spot, side, side, fg); }
             }
         } else { try box(x, 0, w, bar_h, BLACK); }
-    }
+    } else { try box(x, 0, w, bar_h, BLACK); }
     try show_bar(m);
 }
 
