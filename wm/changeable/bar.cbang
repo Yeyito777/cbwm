@@ -1,0 +1,386 @@
+// The bar: workspaces, layout, the focused window's title, and the status
+// text (the root window's name). Drawn here, then only what changed is sent.
+
+struct Glyph {
+    int code;
+    bool ready;
+    int kind;                   // 0 blank, 1 coverage, 2 colour
+    int advance; int left; int top; int w; int h;
+    int base;                   // where its font's baseline is in the bar
+    int at;                     // in glyph_bits
+}
+Glyph@ ascii[128];
+byte glyph_bits[4194304]; int glyph_used;
+
+byte status[256];
+int pad;                        // left and right of a text together
+int font_h;
+int cell;                       // width of a character not known yet
+byte font_open[128];            // the font in use
+int dpi1000;
+
+const int BAR_SIZE = 524288;    // pixels in the largest bar
+int fb[524288];
+int shown[8][524288];
+int bar_w;                      // of the bar being drawn
+int pixels_gc;
+
+void told_resources(int at, int n) {
+    page_len = 0;
+    for (int i = 0; i < n && i < len(page); i++) { try page[i] = try xin[at + i]; page_len++; }
+    page_at = 0;
+    dpi1000 = screen_mm > 0 ? (int)(25400.0 * (float)screen_px / (float)screen_mm catch 96000.0) : 96000;
+    while (page_at < page_len) {
+        byte name[64];
+        int line = page_at;
+        try read_until(name, ':');
+        if (try same(name, "Xft.dpi")) {
+            page_at++;
+            while (try peek() == '\t') { page_at++; }
+            if (try read_number()) { dpi1000 = (int)number * 1000; }
+        }
+        page_at = line;
+        try next_line();
+    }
+    try ask_font();
+}
+
+void ask_font() {
+    try put(font_open, font_name);
+    try s_begin('f'); try s_int(dpi1000); try s_text(font_name); try s_end();
+}
+
+void told_font() {
+    int ascent = try f_int();
+    font_h = try f_int();
+    if (font_h <= 0) { font_h = 13; }
+    pad = font_h;
+    cell = font_h / 2;
+    bar_h = font_h + 2;
+    for (Glyph@ g in Glyph) { try free g; }
+    fill(ascii, null);
+    glyph_used = 0;
+    for (int c = 32; c < 127; c++) { Glyph@ g = try glyph_for(c); }
+    if (boot != RUNNING) { return; }
+    for (Monitor@ m = mons; m != null; m = try m.next) { try place_bar(m); try m.bar_lost = true; }
+    try arrange_all();
+    try draw_bars();
+}
+
+Glyph@ glyph_for(int code) {
+    if (code >= 0 && code < 128) {
+        Glyph@ known = try ascii[code];
+        if (known != null) { return known; }
+    } else {
+        for (Glyph@ g in Glyph) { if (try g.code == code) { return g; } }
+    }
+    if (count(Glyph) > 4000) {                 // titles in every script there is
+        for (Glyph@ g in Glyph) { try free g; }
+        fill(ascii, null);
+        glyph_used = 0;
+    }
+    Glyph@ g = try new Glyph;
+    try g.code = code;
+    try g.advance = cell;
+    if (code >= 0 && code < 128) { try ascii[code] = g; }
+    try s_begin('g'); try s_int(code); try s_end();
+    return g;
+}
+
+void told_glyph() {
+    int code = try f_int();
+    Glyph@ g = try glyph_for(code);
+    try g.kind = f_int();
+    try g.advance = f_int();
+    try g.left = f_int();
+    try g.top = f_int();
+    try g.w = f_int();
+    try g.h = f_int();
+    int ascent = try f_int();
+    int height = try f_int();
+    try g.base = ((bar_h - height) >> 1) + ascent;
+    try g.ready = true;
+    int n = sin_stop - sin_at;
+    if (glyph_used + n > len(glyph_bits)) { try g.kind = 0; return; }
+    try g.at = glyph_used;
+    for (int i = 0; i < n; i++) { try glyph_bits[glyph_used + i] = try sin[sin_at + i]; }
+    glyph_used += n;
+    if (boot == RUNNING) { try draw_bars(); }
+}
+
+// --- text ------------------------------------------------------------------------
+
+int next_at;        // after the character decode() read
+
+// The character at `at`, 0 at the end, 0xFFFD where the bytes are not UTF-8.
+int decode(const byte[] s, int at) {
+    if (at >= len(s)) { return 0; }
+    int a = try s[at];
+    next_at = at + 1;
+    if (a < 0x80) { return a; }
+    int more = a >= 0xF0 ? 3 : a >= 0xE0 ? 2 : a >= 0xC0 ? 1 : 0;
+    if (more == 0) { return 0xFFFD; }
+    int v = a & (0x3F >> more);
+    for (int i = 0; i < more; i++) {
+        if (next_at >= len(s) || try ((s[next_at] & 0xC0) != 0x80)) { return 0xFFFD; }
+        v = (v << 6) | try (s[next_at] & 0x3F);
+        next_at++;
+    }
+    return v;
+}
+
+int text_width(const byte[] s) {
+    int w = 0; int at = 0;
+    while (true) {
+        int c = try decode(s, at);
+        if (c == 0) { return w; }
+        at = next_at;
+        w += try glyph_for(c).advance;
+    }
+    return w;
+}
+
+void box(int x, int y, int w, int h, int color) {
+    int x1 = try min_i(x + w, bar_w);
+    int y1 = try min_i(y + h, bar_h);
+    x = try max_i(x, 0);
+    for (int j = try max_i(y, 0); j < y1; j++) {
+        int row = j * bar_w;
+        for (int i = x; i < x1; i++) { try fb[row + i] = color; }
+    }
+}
+
+void outline(int x, int y, int w, int h, int color) {
+    try box(x, y, w, 1, color); try box(x, y + h - 1, w, 1, color);
+    try box(x, y, 1, h, color); try box(x + w - 1, y, 1, h, color);
+}
+
+// a * b / 255, rounded as the X server rounds when it draws text itself
+int part(int a, int b) { int t = a * b + 128; return (t + (t >> 8)) >> 8; }
+
+int mix(int under, int over, int a) {
+    int r = try (part((over >> 16) & 255, a) + part((under >> 16) & 255, 255 - a));
+    int g = try (part((over >> 8) & 255, a) + part((under >> 8) & 255, 255 - a));
+    int l = try (part(over & 255, a) + part(under & 255, 255 - a));
+    return (r << 16) | (g << 8) | l;
+}
+
+// Letters are collected here before they are blended: neighbours that touch
+// add up instead of covering each other.
+byte ink[BAR_SIZE];
+
+void blend_ink(int x0, int x1, int color) {
+    x0 = try max_i(x0, 0); x1 = try min_i(x1, bar_w);
+    for (int y = 0; y < bar_h; y++) {
+        for (int i = y * bar_w + x0; i < y * bar_w + x1; i++) {
+            int a = try ink[i];
+            if (a > 0) { try fb[i] = mix(fb[i], color, a); try ink[i] = 0; }
+        }
+    }
+}
+
+void draw_glyph(Glyph@ g, int x) {
+    int kind = try g.kind;
+    if (kind == 0) { return; }
+    int gx = x + try g.left; int gy = try (g.base - g.top);
+    int w = try g.w; int h = try g.h; int bits = try g.at;
+    for (int j = 0; j < h; j++) {
+        int y = gy + j;
+        if (y < 0 || y >= bar_h) { continue; }
+        for (int i = 0; i < w; i++) {
+            int px = gx + i;
+            if (px < 0 || px >= bar_w) { continue; }
+            int to = y * bar_w + px;
+            if (kind == 1) {
+                try ink[to] = (byte)(min_i(255, ink[to] + glyph_bits[bits + j * w + i]));
+            } else {
+                int from = bits + 4 * (j * w + i);
+                int rest = 255 - try glyph_bits[from + 3];
+                int under = try fb[to];
+                int r = try min_i(255, try glyph_bits[from + 2] + part((under >> 16) & 255, rest));
+                int g8 = try min_i(255, try glyph_bits[from + 1] + part((under >> 8) & 255, rest));
+                int l = try min_i(255, try glyph_bits[from] + part(under & 255, rest));
+                try fb[to] = (r << 16) | (g8 << 8) | l;
+            }
+        }
+    }
+}
+
+// Text in a box of width `w`, `inset` from its left; what does not fit ends
+// in dots. Returns the x after the box.
+int label(int x, int w, int inset, const byte[] s, int fg, int bg) {
+    try box(x, 0, w, bar_h, bg);
+    if (w < inset) { return x + w; }
+    int stop = x + w;
+    int start = x + inset;
+    int dots = try text_width("...");
+    int at = 0; int pen = start;
+    int dots_from = -1;                // where they go if the rest does not fit
+    bool over = false;
+    while (true) {
+        int c = try decode(s, at);
+        if (c == 0) { break; }
+        at = next_at;
+        int adv = try glyph_for(c).advance;
+        if (pen + dots <= stop) { dots_from = pen; }
+        if (pen + adv > stop) { over = true; break; }
+        pen += adv;
+    }
+    int end = over ? (dots_from >= 0 ? dots_from : start) : pen;
+    at = 0; pen = start;
+    while (pen < end) {
+        int c = try decode(s, at);
+        if (c == 0) { break; }
+        at = next_at;
+        Glyph@ g = try glyph_for(c);
+        try draw_glyph(g, pen);
+        pen += try g.advance;
+    }
+    if (over && dots_from >= 0) {
+        Glyph@ dot = try glyph_for('.');
+        for (int i = 0; i < 3; i++) { try draw_glyph(dot, dots_from + i * try dot.advance); }
+    }
+    try blend_ink(start - bar_h, stop + bar_h, fg);
+    return stop;
+}
+
+int tag_width(int i) {
+    byte name[12];
+    try cat_int(name, i + 1);
+    return try text_width(name) + pad;
+}
+
+// --- the bar itself ------------------------------------------------------------
+
+void draw_bar(Monitor@ m) { try m.bar_dirty = true; }
+void draw_bars() { for (Monitor@ m = mons; m != null; m = try m.next) { try m.bar_dirty = true; } }
+
+void paint_bar(Monitor@ m) {
+    bar_w = try m.ww;
+    if (bar_w * bar_h > BAR_SIZE) { fail TooBig; }
+    bool here = m == selmon;
+    int right = 0;
+    if (here) {
+        right = try text_width(status) + 2;
+        int unused = try label(bar_w - right, right, 0, status, AQUA, BLACK);
+    }
+    int taken = 0; int urgent = 0;
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        try taken = taken | c.tags;
+        if (try c.urgent) { try urgent = urgent | c.tags; }
+    }
+    int spot = font_h / 9;
+    int side = font_h / 6 + 2;
+    int seen = try view_of(m);
+    Client@ sel = try m.sel;
+    int x = 0;
+    for (int i = 0; i < try m.numtags; i++) {
+        int bit = 1 << i;
+        bool on = (seen & bit) != 0;
+        bool ai = try m.tags[i].ai;
+        int fg = on ? WHITE : AQUA;
+        int bg = ai ? (on ? ORCHID : PLUM) : (on ? BLUE : BLACK);
+        if ((urgent & bit) != 0) { int t = fg; fg = bg; bg = t; }
+        byte name[12];
+        try cat_int(name, i + 1);
+        int w = try text_width(name) + pad;
+        int after = try label(x, w, pad / 2, name, fg, bg);
+        if ((taken & bit) != 0) {
+            if (here && sel != null && try ((sel.tags & bit) != 0)) { try box(x + spot, spot, side, side, fg); }
+            else { try outline(x + spot, spot, side, side, fg); }
+        }
+        x = after;
+    }
+    int sym = try text_width(m.symbol) + pad;
+    x = try label(x, sym, pad / 2, m.symbol, AQUA, BLACK);
+    int w = bar_w - right - x;
+    if (w > bar_h) {
+        if (sel != null) {
+            int fg = here ? WHITE : AQUA;
+            int after = try label(x, w, pad / 2, sel.name, fg, here ? BLUE : BLACK);
+            if (try sel.floating) {
+                if (try sel.fixed) { try box(x + spot, spot, side, side, fg); }
+                else { try outline(x + spot, spot, side, side, fg); }
+            }
+        } else { try box(x, 0, w, bar_h, BLACK); }
+    }
+    try show_bar(m);
+}
+
+// Send the pixels that differ from what is on screen.
+void show_bar(Monitor@ m) {
+    int slot = try m.num & 7;
+    bool all = try m.bar_lost;
+    int x0 = bar_w; int x1 = -1; int y0 = bar_h; int y1 = -1;
+    for (int y = 0; y < bar_h; y++) {
+        int row = y * bar_w;
+        for (int x = 0; x < bar_w; x++) {
+            int p = try fb[row + x];
+            if (all || try (shown[slot][row + x] != p)) {
+                try shown[slot][row + x] = p;
+                if (x < x0) { x0 = x; }
+                if (x > x1) { x1 = x; }
+                if (y < y0) { y0 = y; }
+                y1 = y;
+            }
+        }
+    }
+    try m.bar_lost = false;
+    if (x1 < 0) { return; }
+    int w = x1 - x0 + 1;
+    int most = try max_i(1, 60000 / w);         // rows in one request
+    while (y0 <= y1) {
+        int h = try min_i(most, y1 - y0 + 1);
+        try request(72, 2, 6 + w * h);
+        try w32(m.barwin); try w32(pixels_gc); try w16(w); try w16(h); try w16(x0); try w16(y0);
+        try w8(0); try w8(root_depth); try w16(0);
+        for (int y = y0; y < y0 + h; y++) {
+            int row = y * bar_w + x0;
+            for (int x = 0; x < w; x++) { try put_int(xout, xout_len + 4 * x, fb[row + x]); }
+            xout_len += 4 * w;
+        }
+        y0 += h;
+    }
+}
+
+void paint_bars() {
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        if (!(try m.bar_dirty)) { continue; }
+        try m.bar_dirty = false;
+        if (try (m.showbar && m.barwin != 0)) { try paint_bar(m); }
+    }
+}
+
+// Where the bar goes, and what it leaves for windows.
+void set_bar(Monitor@ m) {
+    try m.wy = m.my;
+    try m.wh = m.mh;
+    if (try m.showbar) { try m.wh -= bar_h; try m.by = m.wy; try m.wy += bar_h; }
+    else { try m.by = -bar_h; }
+}
+
+void place_bar(Monitor@ m) {
+    try set_bar(m);
+    if (try m.barwin != 0) { try place_window(m.barwin, m.wx, m.by, m.ww, bar_h); }
+}
+
+void make_bars() {
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        if (try m.barwin != 0) { continue; }
+        int id = try new_id();
+        try request(1, 0, 12); try w32(id); try w32(root);
+        try w16(m.wx); try w16(m.by); try w16(m.ww); try w16(bar_h); try w16(0); try w16(1); try w32(0);
+        try w32(CW_BACK_PIXMAP | CW_OVERRIDE | CW_EVENTS | CW_CURSOR);
+        try w32(1); try w32(1); try w32(0x8004); try w32(cursor_normal);
+        byte class_of_bar[16];
+        try put(class_of_bar, "cbwm.cbwm.");
+        class_of_bar[4] = 0; class_of_bar[9] = 0;
+        try set_text(id, A_WM_CLASS, A_STRING, class_of_bar, 10);
+        try m.barwin = id;
+        try m.bar_lost = true;
+        try m.bar_dirty = true;
+        try map_window(id);
+        try raise(id);
+    }
+}
+int cursor_normal; int cursor_move; int cursor_size;

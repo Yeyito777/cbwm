@@ -1,0 +1,228 @@
+// Where windows go.
+
+// Fit a size to what the window accepts. The result is in fit_*; true if it
+// differs from where the window is.
+int fit_x; int fit_y; int fit_w; int fit_h;
+
+bool fit(Client@ c, int x, int y, int w, int h, bool interact) {
+    Monitor@ m = try c.mon;
+    int b = try (2 * c.bw);
+    w = try max_i(1, w);
+    h = try max_i(1, h);
+    if (interact) {
+        if (x > sw) { x = sw - try full_w(c); }
+        if (y > sh) { y = sh - try full_h(c); }
+        if (x + w + b < 0) { x = 0; }
+        if (y + h + b < 0) { y = 0; }
+    } else {
+        if (try (x >= m.wx + m.ww)) { x = try (m.wx + m.ww - full_w(c)); }
+        if (try (y >= m.wy + m.wh)) { y = try (m.wy + m.wh - full_h(c)); }
+        if (try (x + w + b <= m.wx)) { x = try m.wx; }
+        if (try (y + h + b <= m.wy)) { y = try m.wy; }
+    }
+    if (h < bar_h) { h = bar_h; }
+    if (w < bar_h) { w = bar_h; }
+    // see the last two sentences in ICCCM 4.1.2.3
+    bool baseismin = try (c.basew == c.minw && c.baseh == c.minh);
+    if (!baseismin) { w -= try c.basew; h -= try c.baseh; }
+    if (try (c.mina > 0.0 && c.maxa > 0.0)) {
+        if (try (c.maxa < (float)w / (float)h)) { w = (int)(try ((float)h * c.maxa) + 0.5); }
+        else if (try (c.mina < (float)h / (float)w)) { h = (int)(try ((float)w * c.mina) + 0.5); }
+    }
+    if (baseismin) { w -= try c.basew; h -= try c.baseh; }
+    if (try c.incw > 0) { w -= try (w % c.incw); }
+    if (try c.inch > 0) { h -= try (h % c.inch); }
+    w = try max_i(w + try c.basew, try c.minw);
+    h = try max_i(h + try c.baseh, try c.minh);
+    if (try c.maxw > 0) { w = try min_i(w, try c.maxw); }
+    if (try c.maxh > 0) { h = try min_i(h, try c.maxh); }
+    fit_x = x; fit_y = y; fit_w = w; fit_h = h;
+    return try (x != c.x || y != c.y || w != c.w || h != c.h);
+}
+
+void resize_client(Client@ c, int x, int y, int w, int h) {
+    try c.oldx = c.x; try c.x = x;
+    try c.oldy = c.y; try c.y = y;
+    try c.oldw = c.w; try c.w = w;
+    try c.oldh = c.h; try c.h = h;
+    try place_client(c);
+    try send_configure(c);
+}
+
+void resize_to(Client@ c, int x, int y, int w, int h, bool interact) {
+    if (try fit(c, x, y, w, h, interact)) { try resize_client(c, fit_x, fit_y, fit_w, fit_h); }
+}
+
+// Windows out of view stay mapped, beside the screen: showing one is a move.
+void show_hide(Monitor@ m) {
+    Client@ order[512];
+    int n = 0;
+    for (Client@ c = try m.stack; c != null && n < 512; c = try c.snext) { try order[n] = c; n++; }
+    for (int i = 0; i < n; i++) {            // show from the top down
+        Client@ c = try order[i];
+        if (!(try visible(c))) { continue; }
+        if (try c.hidden) { try move_window(c.win, c.x, c.y); try c.hidden = false; }
+        if (try ((c.floating || !tiled(m)) && !c.fullscreen)) { try resize_to(c, c.x, c.y, c.w, c.h, false); }
+    }
+    for (int i = n - 1; i >= 0; i--) {       // hide from the bottom up
+        Client@ c = try order[i];
+        if (try (visible(c) || c.hidden)) { continue; }
+        try move_window(c.win, full_w(c) * -2, c.y);
+        try c.hidden = true;
+    }
+}
+
+void arrange(Monitor@ m) {
+    try show_hide(m);
+    try lay_out(m);
+    try restack(m);
+    state_changed = true;
+}
+
+void arrange_all() {
+    for (Monitor@ m = mons; m != null; m = try m.next) { try show_hide(m); }
+    for (Monitor@ m = mons; m != null; m = try m.next) { try lay_out(m); }
+    state_changed = true;
+}
+
+void lay_out(Monitor@ m) {
+    switch (try layout_of(m)) {
+        case 0: try put(m.symbol, "|||"); try columns(m);
+        case 1: try put(m.symbol, "[]="); try tiles(m);
+        case 2: try put(m.symbol, "><>");
+        case 3: try put(m.symbol, "[M]"); try monocle(m);
+    }
+}
+
+// Give a hidden workspace its final sizes before it is ever looked at.
+void arrange_hidden(Monitor@ m, int bits) {
+    int before = try view_of(m);
+    if (bits == 0 || (before & bits) != 0) { return; }
+    try m.tagset[m.seltags] = bits;
+    lay_out(m) catch (e) { try m.tagset[m.seltags] = before; fail e; }
+    try m.tagset[m.seltags] = before;
+}
+
+// Raise what belongs on top and put the tiled windows under the bar.
+void restack(Monitor@ m) {
+    try draw_bar(m);
+    Client@ sel = try m.sel;
+    if (sel == null) { return; }
+    if (try (sel.floating || !tiled(m))) { try raise(sel.win); }
+    if (try tiled(m)) {
+        int above = try m.barwin;
+        for (Client@ c = try m.stack; c != null; c = try c.snext) {
+            if (try (!c.floating && visible(c))) { try put_below(c.win, above); above = try c.win; }
+        }
+    }
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        if (try (c.widget && visible(c))) { try raise(c.win); }
+    }
+    try raise_overrides();
+    try ignore_crossings();
+}
+
+// The pointer "enters" windows that moved under it. That is not the user
+// pointing at them: forget every crossing up to this point.
+int quiet_until;
+void ignore_crossings() {
+    quiet_until = xseq;
+    try no_operation();
+}
+
+void monocle(Monitor@ m) {
+    int n = 0;
+    for (Client@ c = try m.clients; c != null; c = try c.next) { if (try visible(c)) { n++; } }
+    if (n > 0) { try put(m.symbol, "["); try cat_int(m.symbol, n); try cat(m.symbol, "]"); }
+    for (Client@ c = try next_tiled(try m.clients); c != null; c = try next_tiled(try c.next)) {
+        try resize_to(c, m.wx, m.wy, m.ww - 2 * c.bw, m.wh - 2 * c.bw, false);
+    }
+}
+
+void tiles(Monitor@ m) {
+    int n = 0;
+    for (Client@ c = try next_tiled(try m.clients); c != null; c = try next_tiled(try c.next)) { n++; }
+    if (n == 0) { return; }
+    int masters = try m.nmaster;
+    int mw = try m.ww;
+    if (n > masters) { mw = masters > 0 ? (int)(try ((float)m.ww * m.mfact)) : 0; }
+    int i = 0; int my = 0; int ty = 0;
+    for (Client@ c = try next_tiled(try m.clients); c != null; c = try next_tiled(try c.next)) {
+        int b = try (2 * c.bw);
+        if (i < masters) {
+            int h = try ((m.wh - my) / (min_i(n, masters) - i));
+            try resize_to(c, m.wx, m.wy + my, mw - b, h - b, false);
+            if (try (my + full_h(c) < m.wh)) { my += try full_h(c); }
+        } else {
+            int h = try ((m.wh - ty) / (n - i));
+            try resize_to(c, m.wx + mw, m.wy + ty, m.ww - mw - b, h - b, false);
+            if (try (ty + full_h(c) < m.wh)) { ty += try full_h(c); }
+        }
+        i++;
+    }
+}
+
+const int COLUMN_STEPS = 40;     // the screen's width in steps of a column's edge
+const int COLUMN_MIN = 40;       // no column is narrower than this
+const int COLUMN_MOST = 30;
+
+// Equal columns. A window that was made wider or narrower takes from, or
+// gives to, all windows on that side evenly.
+void columns(Monitor@ m) {
+    Client@ cs[128];
+    int edge[129];
+    int n = 0;
+    for (Client@ c = try next_tiled(try m.clients); c != null && n < 128; c = try next_tiled(try c.next)) { try cs[n] = c; n++; }
+    if (n == 0) { return; }
+    int width = try m.ww;
+    for (int i = 0; i <= n; i++) { try edge[i] = width * i / n; }
+    int step = try max_i(1, width / COLUMN_STEPS);
+    for (int j = 0; j < n; j++) {
+        int by = try cs[j].column * step;
+        if (by == 0) { continue; }
+        if (j == 0) {
+            int others = try max_i(1, n - 1);
+            for (int k = 1; k < n; k++) { try edge[k] += by * (n - k) / others; }
+        } else if (j == n - 1) {
+            int others = try max_i(1, n - 1);
+            for (int k = 1; k < n; k++) { try edge[k] -= by * k / others; }
+        } else if (by > 0) {
+            int others = try max_i(1, n - 1 - j);
+            for (int k = j + 1; k < n; k++) { try edge[k] += by * (n - k) / others; }
+        } else {
+            for (int k = 1; k <= j; k++) { try edge[k] += by * k / j; }
+        }
+    }
+    for (int i = 1; i < n; i++) { if (try (edge[i] < edge[i - 1] + COLUMN_MIN)) { try edge[i] = edge[i - 1] + COLUMN_MIN; } }
+    for (int j = n - 1; j > 0; j--) { if (try (edge[j] > edge[j + 1] - COLUMN_MIN)) { try edge[j] = edge[j + 1] - COLUMN_MIN; } }
+    for (int i = 0; i < n; i++) {
+        Client@ c = try cs[i];
+        int b = try (2 * c.bw);
+        try resize_to(c, m.wx + edge[i], m.wy, edge[i + 1] - edge[i] - b, m.wh - b, false);
+    }
+}
+
+void set_fullscreen(Client@ c, bool on) {
+    if (on && !(try c.fullscreen)) {
+        try set_one(c.win, A_NET_STATE, A_ATOM, A_NET_FULLSCREEN);
+        try c.fullscreen = true;
+        try c.oldstate = c.floating;
+        try c.oldbw = c.bw;
+        try c.bw = 0;
+        try c.floating = true;
+        try resize_client(c, c.mon.mx, c.mon.my, c.mon.mw, c.mon.mh);
+        try raise(c.win);
+        try raise_overrides();
+    } else if (!on && try c.fullscreen) {
+        int none[1];
+        try set_ints(c.win, A_NET_STATE, A_ATOM, none, 0);
+        try c.fullscreen = false;
+        try c.floating = c.oldstate;
+        try c.bw = c.oldbw;
+        try c.x = c.oldx; try c.y = c.oldy; try c.w = c.oldw; try c.h = c.oldh;
+        try resize_client(c, c.x, c.y, c.w, c.h);
+        try arrange(c.mon);
+    }
+    try save(c);
+    state_changed = true;
+}

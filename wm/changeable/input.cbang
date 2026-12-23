@@ -1,0 +1,224 @@
+// Keys and buttons. config() fills the table at every tick; when it changed,
+// the keys are grabbed again.
+
+const int XK_SPACE = 0x20;
+const int XK_TAB = 0xff09;
+const int XK_RETURN = 0xff0d;
+const int XK_F6 = 0xffc3;
+const int XK_F13 = 0xffca;
+const int XK_NUM_LOCK = 0xff7f;
+const int XK_VOLUME_DOWN = 0x1008ff11;
+const int XK_VOLUME_UP = 0x1008ff13;
+const int LOCK_MASK = 2;
+
+enum Place { ON_KEY, ON_KEY_UP, ON_TAGS, ON_SYMBOL, ON_STATUS, ON_TITLE, ON_WINDOW, ON_ROOT }
+
+struct Bind { Place place; int mods; int code; Action action; int arg; }
+Bind binds[256]; int nbinds;
+byte commands[256][512];
+byte font_name[128];
+byte terminal_command[512];
+long config_seen;
+long config_hash;
+bool keys_dirty;           // grab them again at the end of this tick
+
+int keymap[256];           // the first symbol on each key
+int numlock;               // the modifier Num Lock is
+
+void bind(Place place, int mods, int code, Action action, int arg, const byte[] command) {
+    if (nbinds >= len(binds)) { return; }
+    try binds[nbinds].place = place;
+    try binds[nbinds].mods = mods;
+    try binds[nbinds].code = code;
+    try binds[nbinds].action = action;
+    try binds[nbinds].arg = arg;
+    int n = try copy(commands[nbinds], command);
+    if (n < 512) { try commands[nbinds][n] = 0; }
+    config_hash = config_hash * 1000003L + (long)(mods * 65537 + code * 31 + (int)action * 7 + arg + (int)place * 131071 + n);
+    nbinds++;
+    if (action == DO_TERMINAL_HERE) { try put(terminal_command, command); }
+}
+
+void key(int mods, int sym, Action action, int arg, const byte[] command) { try bind(ON_KEY, mods, sym, action, arg, command); }
+void key_up(int mods, int sym, Action action, int arg, const byte[] command) { try bind(ON_KEY_UP, mods, sym, action, arg, command); }
+void button(Place place, int mods, int which, Action action, int arg, const byte[] command) { try bind(place, mods, which, action, arg, command); }
+
+void read_config() {
+    nbinds = 0;
+    config_hash = (long)(NAVY + BLUE * 3 + BLACK * 5 + LILAC * 7 + BORDER * 11);
+    try config();
+}
+
+// While a window is locked, every key but the one that unlocks is its own.
+void grab_keys() {
+    keys_dirty = false;
+    try ungrab_keys();
+    for (int code = keycode_min; code <= keycode_max; code++) {
+        int sym = try keymap[code];
+        if (sym == 0) { continue; }
+        for (int i = 0; i < nbinds; i++) {
+            Bind b = try binds[i];
+            if (b.code != sym || (b.place != ON_KEY && b.place != ON_KEY_UP)) { continue; }
+            if (locked != null && b.action != DO_LOCK) { continue; }
+            try grab_key(code, b.mods);
+            try grab_key(code, b.mods | LOCK_MASK);
+            if (numlock != 0) { try grab_key(code, b.mods | numlock); try grab_key(code, b.mods | numlock | LOCK_MASK); }
+        }
+    }
+}
+
+void ask_keyboard() {
+    try request(101, 0, 2); try w8(keycode_min); try w8(keycode_max - keycode_min + 1); try w16(0);
+    try ask(ASK_KEYMAP, 0, null);
+    try request(119, 0, 1);
+    try ask(ASK_MODIFIERS, 0, null);
+}
+
+void told_keymap(int at, int size) {
+    int per = try xin[at + 1];
+    for (int code = keycode_min; code <= keycode_max; code++) {
+        int p = at + 32 + 4 * per * (code - keycode_min);
+        try keymap[code] = p + 4 <= at + size && per > 0 ? try get_int(xin, p) : 0;
+    }
+}
+
+void told_modifiers(int at) {
+    int per = try xin[at + 1];
+    numlock = 0;
+    for (int mod = 0; mod < 8; mod++) {
+        for (int j = 0; j < per; j++) {
+            int code = try xin[at + 32 + mod * per + j];
+            if (code != 0 && try keymap[code] == XK_NUM_LOCK) { numlock = 1 << mod; }
+        }
+    }
+    keys_dirty = true;
+    buttons_dirty = true;
+}
+bool buttons_dirty;
+
+int clean(int mods) { return mods & ~(numlock | LOCK_MASK) & 0xFD; }
+
+void on_key(int code, int mods, bool up) {
+    int sym = try keymap[code];
+    if (sym == 0) { return; }
+    for (int i = 0; i < nbinds; i++) {
+        Bind b = try binds[i];
+        if (b.code == sym && b.place == (up ? ON_KEY_UP : ON_KEY) && try clean(b.mods) == try clean(mods)) { try act(b.action, b.arg, i); }
+    }
+}
+
+void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
+    Client@ c = try find_client(win);
+    if (locked != null && c != locked) {
+        selmon = try locked.mon;
+        try focus(locked);
+        try restack(selmon);
+        if (c != null) { try allow_events(false); }
+        return;
+    }
+    Monitor@ m = try monitor_of(win, rootx, rooty);
+    if (m != selmon) { try switch_monitor(m); try focus(null); }
+    Place place = ON_ROOT;
+    int tag = 0;
+    if (win == try selmon.barwin) {
+        int edge = 0;
+        int i = 0;
+        int n = try selmon.numtags;
+        while (i < n) {
+            edge += try tag_width(i);
+            if (x < edge) { break; }
+            i++;
+        }
+        if (i < n) { place = ON_TAGS; tag = 1 << i; }
+        else if (x < edge + try text_width(selmon.symbol) + pad) { place = ON_SYMBOL; }
+        else if (x > try selmon.ww - (try text_width(status) + pad)) { place = ON_STATUS; }
+        else { place = ON_TITLE; }
+    } else if (c != null) {
+        if (!(try focusable(c))) { try allow_events(true); return; }
+        try focus(c);
+        try restack(selmon);
+        try allow_events(true);
+        place = ON_WINDOW;
+    }
+    for (int i = 0; i < nbinds; i++) {
+        Bind b = try binds[i];
+        if (b.place != place || b.code != which || try clean(b.mods) != try clean(mods)) { continue; }
+        drag_from_x = rootx; drag_from_y = rooty;
+        try act(b.action, place == ON_TAGS && b.arg == 0 ? tag : b.arg, i);
+    }
+}
+
+// The monitor a window is on; for the root, the one the pointer is on.
+Monitor@ monitor_of(int win, int x, int y) {
+    if (win == root) { return try monitor_at(x, y, 1, 1); }
+    for (Monitor@ m = mons; m != null; m = try m.next) { if (try m.barwin == win) { return m; } }
+    Client@ c = try find_client(win);
+    return c != null ? try c.mon : selmon;
+}
+
+// --- dragging a window --------------------------------------------------------
+
+Client@ dragged;
+bool drag_sizes;         // its corner, not its place
+bool drag_on;            // the pointer is ours
+int drag_from_x; int drag_from_y;
+int drag_x; int drag_y;  // where the window was
+int drag_time;
+
+const int POINTER_EVENTS = 0x4C;    // press, release, motion
+
+void begin_drag(bool sizes) {
+    Client@ c = try selmon.sel;
+    if (c == null || try c.fullscreen) { return; }
+    try restack(selmon);
+    dragged = c;
+    drag_sizes = sizes;
+    drag_on = false;
+    drag_x = try c.x; drag_y = try c.y;
+    drag_time = 0;
+    try request(26, 0, 6); try w32(root); try w16(POINTER_EVENTS); try w8(1); try w8(1);
+    try w32(0); try w32(sizes ? cursor_size : cursor_move); try w32(0);
+    try ask(ASK_GRAB, 0, c);
+    if (sizes) { try warp_into(c.win, c.w + c.bw - 1, c.h + c.bw - 1); }
+}
+
+void end_drag() {
+    Client@ c = dragged;
+    dragged = null;
+    if (alive(c) && drag_sizes) { try warp_into(c.win, c.w + c.bw - 1, c.h + c.bw - 1); }
+    try request(27, 0, 2); try w32(0);
+    try ignore_crossings();
+    if (!alive(c)) { return; }
+    Monitor@ m = try monitor_at(c.x, c.y, c.w, c.h);
+    if (m != selmon) {
+        try send_to_monitor(c, m);
+        selmon = m;
+        try focus(null);
+    }
+    try save(c);
+}
+
+int stick(int at, int size, int from, int span) {
+    if (abs(from - at) < SNAP) { return from; }
+    if (abs(from + span - (at + size)) < SNAP) { return from + span - size; }
+    return at;
+}
+
+void drag_to(int x, int y, int time) {
+    Client@ c = dragged;
+    if (!alive(c)) { try end_drag(); return; }
+    if (time - drag_time <= DRAG_MS) { return; }
+    drag_time = time;
+    bool loose = try (c.floating || !tiled(selmon));
+    if (drag_sizes) {
+        int w = try max_i(try (x - drag_x - 2 * c.bw + 1), 1);
+        int h = try max_i(try (y - drag_y - 2 * c.bw + 1), 1);
+        if (!loose && try (abs(w - c.w) > SNAP || abs(h - c.h) > SNAP)) { try toggle_floating(); }
+        if (try (c.floating || !tiled(selmon))) { try resize_to(c, c.x, c.y, w, h, true); }
+        return;
+    }
+    int nx = try stick(drag_x + x - drag_from_x, try full_w(c), try selmon.wx, try selmon.ww);
+    int ny = try stick(drag_y + y - drag_from_y, try full_h(c), try selmon.wy, try selmon.wh);
+    if (!loose && try (abs(nx - c.x) > SNAP || abs(ny - c.y) > SNAP)) { try toggle_floating(); }
+    if (try (c.floating || !tiled(selmon))) { try resize_to(c, nx, ny, c.w, c.h, true); }
+}

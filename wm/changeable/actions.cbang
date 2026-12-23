@@ -1,0 +1,221 @@
+// What keys and buttons do.
+
+enum Action {
+    DO_NOTHING, DO_RUN, DO_TERMINAL_HERE,
+    DO_FOCUS_NEXT, DO_ZOOM, DO_RESIZE_COLUMN, DO_MASTERS, DO_LAYOUT, DO_RESET_LAYOUT, DO_FLOAT, DO_TOGGLE_BAR,
+    DO_CLOSE, DO_KILL, DO_LOCK, DO_QUIT,
+    DO_VIEW, DO_TOGGLE_VIEW, DO_VIEW_NEXT, DO_TAG, DO_TOGGLE_TAG, DO_SWAP_TAG, DO_CREATE_TAG, DO_DELETE_TAG,
+    DO_FOCUS_MONITOR, DO_SEND_TO_MONITOR, DO_DRAG_MOVE, DO_DRAG_SIZE
+}
+
+void act(Action action, int arg, int which) {
+    switch (action) {
+        case DO_RUN: try run_bound(which);
+        case DO_TERMINAL_HERE: try terminal_here();
+        case DO_FOCUS_NEXT: try focus_next(arg);
+        case DO_ZOOM: try zoom();
+        case DO_RESIZE_COLUMN: try resize_column(arg);
+        case DO_MASTERS: try selmon.nmaster = max_i(selmon.nmaster + arg, 0); try arrange(selmon);
+        case DO_LAYOUT: try set_layout(arg);
+        case DO_RESET_LAYOUT: try reset_layout();
+        case DO_FLOAT: try toggle_floating();
+        case DO_TOGGLE_BAR: try selmon.showbar = !selmon.showbar; try place_bar(selmon); try arrange(selmon);
+        case DO_CLOSE: try close_window();
+        case DO_KILL: if (try selmon.sel != null) { try signal(selmon.sel.pid, SIGKILL); }
+        case DO_LOCK: try toggle_lock();
+        case DO_QUIT: try begin_quit();
+        case DO_VIEW: try view(arg);
+        case DO_TOGGLE_VIEW: try toggle_view(arg);
+        case DO_VIEW_NEXT: try view_next(arg);
+        case DO_TAG: try tag_selected(arg);
+        case DO_TOGGLE_TAG: try toggle_tag(arg);
+        case DO_SWAP_TAG: try swap_with_next(arg);
+        case DO_CREATE_TAG: try create_tag(arg);
+        case DO_DELETE_TAG: try delete_tag(selmon, lowest_tag(view_of(selmon)), arg);
+        case DO_FOCUS_MONITOR: try focus_monitor(arg);
+        case DO_SEND_TO_MONITOR: try send_selected(arg);
+        case DO_DRAG_MOVE: try begin_drag(false);
+        case DO_DRAG_SIZE: try begin_drag(true);
+        default: return;
+    }
+}
+
+// The command of a key or button. %m in it is the monitor's number.
+void run_bound(int which) {
+    byte line[1024];
+    int i = 0;
+    while (i < 512 && try commands[which][i] != 0) {
+        if (try commands[which][i] == '%' && i + 1 < 512 && try commands[which][i + 1] == 'm') {
+            try cat_int(line, selmon.num);
+            i += 2;
+        } else { try cat_char(line, commands[which][i]); i++; }
+    }
+    try run_command(0, "", line);
+}
+
+// A terminal in the directory of the focused one.
+void terminal_here() {
+    Client@ c = try selmon.sel;
+    if (c == null) { try run_command(0, "", terminal_command); return; }
+    try ask_about(c, P_CWD);
+}
+
+void focus_next(int dir) {
+    Client@ sel = try selmon.sel;
+    if (sel == null || try sel.fullscreen) { return; }
+    Client@ c = null;
+    if (dir > 0) {
+        c = try sel.next;
+        while (c != null && !(try visible(c) && try focusable(c))) { c = try c.next; }
+        if (c == null) {
+            c = try selmon.clients;
+            while (c != null && !(try visible(c) && try focusable(c))) { c = try c.next; }
+        }
+    } else {
+        Client@ i = try selmon.clients;
+        while (i != sel && i != null) { if (try visible(i) && try focusable(i)) { c = i; } i = try i.next; }
+        if (c == null) { while (i != null) { if (try visible(i) && try focusable(i)) { c = i; } i = try i.next; } }
+    }
+    if (c != null) { try focus(c); try restack(selmon); }
+}
+
+void zoom() {
+    Client@ c = try selmon.sel;
+    if (c == null || try c.floating || !(try tiled(selmon))) { return; }
+    if (c == try next_tiled(try selmon.clients)) {
+        c = try next_tiled(try c.next);
+        if (c == null) { return; }
+    }
+    try detach(c);
+    try attach(c);
+    try focus(c);
+    try arrange(c.mon);
+}
+
+void resize_column(int dir) {
+    if (try layout_of(selmon) != (int)COLUMNS) {
+        if (!(try tiled(selmon))) { return; }
+        float f = try selmon.mfact + (dir > 0 ? 0.05 : -0.05);
+        if (f < 0.05 || f > 0.95) { return; }
+        try selmon.mfact = f;
+        try arrange(selmon);
+        return;
+    }
+    Client@ c = try selmon.sel;
+    if (c == null || try c.floating) { return; }
+    if (try next_tiled(try c.next) == null) { dir = -dir; }     // the rightmost grows to the left
+    try c.column = max_i(-COLUMN_MOST, min_i(COLUMN_MOST, c.column + dir));
+    try arrange(selmon);
+}
+
+// -1: back to the layout before.
+void set_layout(int which) {
+    if (which < 0 || which != try layout_of(selmon)) { try selmon.sellt = selmon.sellt ^ 1; }
+    if (which >= 0) { try selmon.lt[selmon.sellt] = which; }
+    try arrange(selmon);
+}
+
+void reset_layout() {
+    for (Client@ c = try next_tiled(try selmon.clients); c != null; c = try next_tiled(try c.next)) { try c.column = 0; }
+    try selmon.mfact = MASTER_PART;
+    try arrange(selmon);
+}
+
+void toggle_floating() {
+    Client@ c = try selmon.sel;
+    if (c == null || try c.fullscreen) { return; }
+    try c.floating = !c.floating || c.fixed;
+    if (try c.floating) { try resize_to(c, c.x, c.y, c.w, c.h, false); }
+    try save(c);
+    try arrange(selmon);
+}
+
+void close_window() {
+    Client@ c = try selmon.sel;
+    if (c == null) { return; }
+    if (try c.takes_delete) { try send_protocol(c.win, A_WM_DELETE); } else { try kill_x_client(c.win); }
+}
+
+// Keep the keyboard on one window: nothing else takes focus, and every key
+// but the one that unlocks goes to it.
+void toggle_lock() {
+    Client@ c = locked;
+    if (alive(c)) {
+        locked = null;
+        try grab_keys();
+        try set_border(c, border_color(c, c == selmon.sel));
+        try draw_bars();
+        return;
+    }
+    if (try selmon.sel == null) { return; }
+    locked = try selmon.sel;
+    try grab_keys();
+    try focus(locked);
+    try restack(selmon);
+}
+
+void toggle_view(int bits) {
+    int to = try (view_of(selmon) ^ (bits & tag_mask(selmon)));
+    if (locked != null || to == 0) { return; }
+    try selmon.tagset[selmon.seltags] = to;
+    try focus(null);
+    try arrange(selmon);
+}
+
+void view_next(int dir) {
+    int bits = try view_of(selmon);
+    int n = try selmon.numtags;
+    int to = dir > 0 ? (bits << 1) | (bits >> (n - 1)) : (bits >> 1) | (bits << (n - 1));
+    try view(to & tag_mask(selmon));
+}
+
+void tag_selected(int bits) {
+    Client@ c = try selmon.sel;
+    int to = try (bits & tag_mask(selmon));
+    if (c == null || to == 0) { return; }
+    try tag_client(c, to);
+    try focus(null);
+    try arrange(selmon);
+}
+
+void toggle_tag(int bits) {
+    Client@ c = try selmon.sel;
+    if (c == null) { return; }
+    int to = try (c.tags ^ (bits & tag_mask(selmon)));
+    if (to == 0) { return; }
+    try tag_client(c, to);
+    try focus(null);
+    try arrange(selmon);
+}
+
+void swap_with_next(int dir) {
+    int n = try selmon.numtags;
+    int pos = try lowest_tag(try view_of(selmon));
+    int to = dir > 0 ? (pos + 1 >= n ? 0 : pos + 1) : (pos == 0 ? n - 1 : pos - 1);
+    try swap_tags(selmon, pos, to);
+    try focus(null);
+    try arrange(selmon);
+}
+
+void create_tag(int side) {
+    int pos = try highest_tag(try view_of(selmon)) + (side < 0 ? 0 : 1);
+    if (!(try insert_tag(selmon, pos))) { return; }
+    try view(1 << pos);
+    try arrange(selmon);
+}
+
+void focus_monitor(int dir) {
+    Monitor@ m = try neighbour(dir);
+    if (locked != null || m == selmon) { return; }
+    try unfocus(selmon.sel, false);
+    selmon = m;
+    try focus(null);
+}
+
+void send_selected(int dir) {
+    Monitor@ m = try neighbour(dir);
+    if (locked != null || m == selmon || try selmon.sel == null) { return; }
+    try send_to_monitor(selmon.sel, m);
+    selmon = m;
+    try focus(null);
+}

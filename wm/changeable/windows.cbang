@@ -1,0 +1,457 @@
+// Windows: what they say about themselves, how they come and how they go.
+
+enum Told {
+    P_NETNAME, P_NAME, P_CLASS, P_TRANSIENT, P_HINTS, P_SIZE, P_STATE, P_TYPE, P_PID, P_PROTOCOLS,
+    P_SAVE, P_WMSTATE, P_HANDOVER, P_CWD, P_STATUS, P_RESOURCES, P_OLD_STATE
+}
+
+Client@ arrivals[*];              // announced, not yet managed, oldest first
+const int ARRIVAL_MS = 1500;      // how long one may take to say who it is
+
+const int EV_PROPERTY = 0x400000;
+const int EV_STRUCTURE = 0x20000;
+const int EV_ENTER = 0x10;
+const int EV_FOCUS = 0x200000;
+
+// Ask everything there is to know about a new window, in one go.
+void announce(int win) {
+    if (try find_any(win) != null) { return; }
+    Client@ c = try new Client;
+    try c.win = win;
+    try c.since = now;
+    try c.restoretile = -1;
+    try c.restorestack = -1;
+    try c.savemon = -1;
+    try set_attribute(win, CW_EVENTS, EV_PROPERTY | EV_STRUCTURE);
+    try request(3, 0, 2); try w32(win); try ask(ASK_ATTRIBUTES, 0, c);
+    try request(14, 0, 2); try w32(win); try ask(ASK_GEOMETRY, 0, c);
+    try c.waiting = 2;
+    try ask_about(c, P_NETNAME);
+    try ask_about(c, P_NAME);
+    try ask_about(c, P_CLASS);
+    try ask_about(c, P_TRANSIENT);
+    try ask_about(c, P_HINTS);
+    try ask_about(c, P_SIZE);
+    try ask_about(c, P_STATE);
+    try ask_about(c, P_TYPE);
+    try ask_about(c, P_PID);
+    try ask_about(c, P_PROTOCOLS);
+    try ask_about(c, P_SAVE);
+    try ask_about(c, P_WMSTATE);
+    if (handed_over) { try ask_about(c, P_HANDOVER); }
+    if (XRES != 0) {
+        try request(XRES, 4, 4); try w32(1); try w32(win); try w32(2);   // the process behind it
+        try ask(ASK_OWNER, 0, c);
+        try c.waiting += 1;
+    }
+    try push(arrivals, c);
+}
+
+void ask_about(Client@ c, Told what) {
+    int property = 0;
+    int words = 1024;
+    switch (what) {
+        case P_NETNAME: property = A_NET_NAME; words = 64;
+        case P_NAME: property = A_WM_NAME; words = 64;
+        case P_CLASS: property = A_WM_CLASS; words = 64;
+        case P_TRANSIENT: property = A_WM_TRANSIENT_FOR; words = 1;
+        case P_HINTS: property = A_WM_HINTS; words = 9;
+        case P_SIZE: property = A_WM_NORMAL_HINTS; words = 18;
+        case P_STATE: property = A_NET_STATE; words = 32;
+        case P_TYPE: property = A_NET_TYPE; words = 1;
+        case P_PID: property = A_NET_PID; words = 1;
+        case P_PROTOCOLS: property = A_WM_PROTOCOLS; words = 32;
+        case P_SAVE: property = A_SAVE_ARGV; words = 1023;
+        case P_WMSTATE: property = A_WM_STATE; words = 2;
+        case P_HANDOVER: property = A_HANDOVER; words = 63;
+        case P_CWD: property = A_CWD; words = 1023;
+    }
+    try ask_property(c.win, property, words, what == P_HANDOVER, (int)what, c);
+    if (!(try c.managed)) { try c.waiting += 1; }
+}
+
+// Which question a changed property calls for, or -1.
+int question_for(int atom) {
+    if (atom == A_NET_NAME) { return (int)P_NETNAME; }
+    if (atom == A_WM_NAME) { return (int)P_NAME; }
+    if (atom == A_WM_CLASS) { return (int)P_CLASS; }
+    if (atom == A_WM_TRANSIENT_FOR) { return (int)P_TRANSIENT; }
+    if (atom == A_WM_HINTS) { return (int)P_HINTS; }
+    if (atom == A_WM_NORMAL_HINTS) { return (int)P_SIZE; }
+    if (atom == A_NET_TYPE) { return (int)P_TYPE; }
+    if (atom == A_NET_PID) { return (int)P_PID; }
+    if (atom == A_WM_PROTOCOLS) { return (int)P_PROTOCOLS; }
+    if (atom == A_SAVE_ARGV) { return (int)P_SAVE; }
+    return -1;
+}
+
+// Whether bytes of the X stream are UTF-8.
+bool is_utf8(int at, int n) {
+    int more = 0;
+    for (int i = 0; i < n; i++) {
+        int ch = try xin[at + i];
+        if (more > 0) { if ((ch & 0xC0) != 0x80) { return false; } more--; continue; }
+        if (ch < 0x80) { continue; }
+        if (ch < 0xC2 || ch > 0xF4) { return false; }
+        more = ch >= 0xF0 ? 3 : ch >= 0xE0 ? 2 : 1;
+    }
+    return more == 0;
+}
+
+// Copy a property's text. The old STRING type means Latin-1, which becomes
+// UTF-8 here, but many programs put UTF-8 in it.
+void read_text(byte[] dst, int at, int n, bool latin) {
+    int k = 0;
+    if (latin && try is_utf8(at, n)) { latin = false; }
+    for (int i = 0; i < n; i++) {
+        int ch = try xin[at + i];
+        if (ch == 0) { break; }
+        if (latin && ch >= 128) {
+            if (k + 2 >= len(dst)) { break; }
+            try dst[k] = (byte)(0xC0 | (ch >> 6)); try dst[k + 1] = (byte)(0x80 | (ch & 63));
+            k += 2;
+        } else {
+            if (k + 1 >= len(dst)) { break; }
+            try dst[k] = (byte)ch;
+            k++;
+        }
+    }
+    // never end in the middle of a character
+    if (k > 0 && k + 4 >= len(dst) && try (dst[k - 1] >= 128)) {
+        int first = k - 1;
+        while (first > 0 && k - first < 4 && try ((dst[first] & 0xC0) == 0x80)) { first--; }
+        int lead = try dst[first];
+        int need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+        if (k - first < need) { k = first; }
+    }
+    try dst[k] = 0;
+}
+
+void name_client(Client@ c) {
+    byte before[256];
+    try copy(before, c.name);
+    try put(c.name, c.netname);
+    if (try empty(c.name)) { try put(c.name, c.oldname); }
+    if (try empty(c.name)) { try put(c.name, "broken"); }
+    if (try (c.managed && c == c.mon.sel && !same(before, c.name))) { try draw_bar(c.mon); }
+}
+
+// An answer about a window or the root has come: `n` items of `format` bits.
+void told_property(Told what, Client@ c, int at, bool ok) {
+    int format = 0; int n = 0; int kind = 0;
+    if (ok) { format = try xin[at + 1]; kind = try get_int(xin, at + 8); n = try get_int(xin, at + 16); }
+    int v = at + 32;
+    int first = format == 32 && n > 0 ? (try get_int(xin, v)) : 0;
+    if (what == P_STATUS) {
+        if (n > 0 && format == 8) { try read_text(status, v, n, kind == A_STRING); } else { try put(status, "cbwm"); }
+        if (selmon != null) { try draw_bar(selmon); }
+        return;
+    }
+    if (what == P_RESOURCES) { try told_resources(v, format == 8 ? n : 0); return; }
+    if (what == P_OLD_STATE) {
+        // left by a dwm that handed its windows over
+        if (n > 0 && format == 8 && old_state_len == 0) {
+            for (int i = 0; i < n; i++) { try old_state[i] = try xin[v + i]; }
+            old_state_len = n;
+        }
+        return;
+    }
+    if (!alive(c)) { return; }
+    bool here = try c.managed;
+    if (!here && what != P_CWD) { try c.waiting -= 1; }
+    if (what == P_NETNAME || what == P_NAME) {
+        if (format != 8) { n = 0; }
+        if (what == P_NETNAME) { try read_text(c.netname, v, n, kind == A_STRING); }
+        else { try read_text(c.oldname, v, n, kind == A_STRING); }
+        try name_client(c);
+    } else if (what == P_CLASS) {
+        if (format != 8) { n = 0; }
+        try read_text(c.instance, v, n, true);
+        int skip = 0;
+        while (skip < n && try xin[v + skip] != 0) { skip++; }
+        try read_text(c.kind, v + skip + 1, max_i(0, n - skip - 1) catch 0, true);
+    } else if (what == P_TRANSIENT) {
+        try c.transient = first;
+        if (here && try (first != 0 && !c.floating && find_client(first) != null)) {
+            try c.floating = true;
+            try arrange(c.mon);
+        }
+    } else if (what == P_HINTS) {
+        try c.nhints = format == 32 ? try min_i(n, 9) : 0;
+        for (int i = 0; i < try c.nhints; i++) { try c.hints[i] = try get_int(xin, v + 4 * i); }
+        if (here) { try apply_hints(c); try draw_bars(); }
+    } else if (what == P_SIZE) {
+        try c.nsize = format == 32 ? try min_i(n, 18) : 0;
+        for (int i = 0; i < try c.nsize; i++) { try c.size[i] = try get_int(xin, v + 4 * i); }
+        try apply_size_hints(c);
+    } else if (what == P_STATE) {
+        try c.netstate = 0;
+        for (int i = 0; i < n && format == 32; i++) {
+            if (try get_int(xin, v + 4 * i) == A_NET_FULLSCREEN) { try c.netstate = A_NET_FULLSCREEN; }
+        }
+    } else if (what == P_TYPE) {
+        try c.nettype = first;
+        if (here) { try apply_type(c); }
+    } else if (what == P_PID) {
+        try c.netpid = first;
+        if (first > 0) { try c.pid = first; }
+    } else if (what == P_PROTOCOLS) {
+        try c.takes_focus = false;
+        try c.takes_delete = false;
+        for (int i = 0; i < n && format == 32; i++) {
+            int a = try get_int(xin, v + 4 * i);
+            if (a == A_WM_TAKE_FOCUS) { try c.takes_focus = true; }
+            if (a == A_WM_DELETE) { try c.takes_delete = true; }
+        }
+    } else if (what == P_SAVE) {
+        if (here) { try forget_saved(c); }          // its file is named after the program
+        try read_text(c.saveargv, v, format == 8 ? n : 0, false);
+        if (here) { try start_saving(c); }
+    } else if (what == P_WMSTATE) {
+        try c.iconic = first == 3;
+    } else if (what == P_HANDOVER) {
+        if (n > 0) { try read_text(c.handover, v, n, false); }
+    } else if (what == P_CWD) {
+        byte dir[4096];
+        try read_text(dir, v, format == 8 ? n : 0, false);
+        try run_command(0, dir, terminal_command);
+    }
+}
+
+void apply_hints(Client@ c) {
+    if (try c.nhints == 0) { return; }
+    int flags = try c.hints[0];
+    if ((flags & 256) != 0 && selmon != null && c == try selmon.sel) {
+        try c.hints[0] = flags & ~256;      // it has the user's attention already
+        try set_ints(c.win, A_WM_HINTS, A_WM_HINTS, c.hints, c.nhints);
+    } else {
+        try c.urgent = (flags & 256) != 0;
+    }
+    if (!(try c.widget)) { try c.neverfocus = (flags & 1) != 0 && c.hints[1] == 0; }
+}
+
+void set_urgent(Client@ c, bool urgent) {
+    try c.urgent = urgent;
+    if (try c.nhints == 0) { return; }
+    int flags = try c.hints[0];
+    try c.hints[0] = urgent ? (flags | 256) : (flags & ~256);
+    try set_ints(c.win, A_WM_HINTS, A_WM_HINTS, c.hints, c.nhints);
+}
+
+void apply_size_hints(Client@ c) {
+    int flags = try c.nsize >= 1 ? try c.size[0] : 0;
+    int n = try c.nsize;
+    bool min = (flags & 16) != 0 && n >= 7;
+    bool base = (flags & 256) != 0 && n >= 17;
+    try c.basew = 0; try c.baseh = 0; try c.minw = 0; try c.minh = 0;
+    try c.incw = 0; try c.inch = 0; try c.maxw = 0; try c.maxh = 0;
+    try c.mina = 0.0; try c.maxa = 0.0;
+    if (base) { try c.basew = c.size[15]; try c.baseh = c.size[16]; }
+    else if (min) { try c.basew = c.size[5]; try c.baseh = c.size[6]; }
+    if (min) { try c.minw = c.size[5]; try c.minh = c.size[6]; }
+    else if (base) { try c.minw = c.size[15]; try c.minh = c.size[16]; }
+    if ((flags & 32) != 0 && n >= 9) { try c.maxw = c.size[7]; try c.maxh = c.size[8]; }
+    if ((flags & 64) != 0 && n >= 11) { try c.incw = c.size[9]; try c.inch = c.size[10]; }
+    if ((flags & 128) != 0 && n >= 15 && try (c.size[11] > 0 && c.size[14] > 0)) {
+        try c.mina = (float)c.size[12] / (float)c.size[11];
+        try c.maxa = (float)c.size[13] / (float)c.size[14];
+    }
+    try c.fixed = c.maxw != 0 && c.maxh != 0 && c.maxw == c.minw && c.maxh == c.minh;
+}
+
+void apply_type(Client@ c) {
+    if (try c.netstate == A_NET_FULLSCREEN) { try set_fullscreen(c, true); }
+    if (try c.nettype == A_NET_DIALOG) { try c.floating = true; }
+}
+
+// The window its program was started from, if that is here.
+Client@ parent_of(Client@ c) {
+    for (int i = 1; i < try c.npids; i++) {
+        int pid = try c.pids[i];
+        for (Client@ p in Client) { if (try (p.managed && p.pid == pid)) { return p; } }
+    }
+    int win = try c.parent_window;
+    return win != 0 ? try find_client(win) : null;
+}
+
+void apply_rules(Client@ c) {
+    try c.floating = false;
+    try c.tags = 0;
+    try rules(c);
+    if (try c.widget) { try c.floating = true; try c.neverfocus = true; try c.tags = tag_mask(c.mon); }
+    int bits = try (c.tags & tag_mask(c.mon));
+    if (bits != 0) { try c.tags = bits; return; }
+    Client@ p = try parent_of(c);
+    if (p != null) { try c.mon = p.mon; try c.tags = p.tags; }
+    else { try c.tags = view_of(c.mon); }
+}
+
+void set_wm_state(Client@ c, int state) {
+    int values[] = { 0, 0 };
+    values[0] = state;
+    try set_ints(c.win, A_WM_STATE, A_WM_STATE, values, 2);
+}
+
+// Take over a window that has said who it is.
+void manage(Client@ c) {
+    try c.managed = true;
+    try c.oldx = c.x; try c.oldy = c.y; try c.oldw = c.w; try c.oldh = c.h;
+    Client@ leader = try c.transient != 0 ? try find_client(try c.transient) : null;
+    if (leader != null) { try c.mon = leader.mon; try c.tags = leader.tags; }
+    else { try c.mon = selmon; try apply_rules(c); }
+    if (!(try place_by_token(c, leader))) { try join_agent(c, leader); }
+
+    int r = boot != RUNNING || try empty(c.ptoken) ? try restore_for(c) : -1;
+    if (r >= 0) {
+        Monitor@ m = try find_monitor(try restores[r].mon);
+        if (m != null) { try c.mon = m; }
+        try c.tags = restores[r].tags & tag_mask(c.mon);
+        if (try c.tags == 0) { try c.tags = 1; }
+        try c.floating = restores[r].floating;
+        if (try c.floating) {
+            try c.x = restores[r].x; try c.y = restores[r].y; try c.w = restores[r].w; try c.h = restores[r].h;
+        }
+        if (try restores[r].column != 0) { try c.column = restores[r].column; }
+    }
+    if (try c.widget) { try c.tags = tag_mask(c.mon); }
+
+    Monitor@ m = try c.mon;
+    if (try (c.x + full_w(c) > m.wx + m.ww)) { try c.x = m.wx + m.ww - full_w(c); }
+    if (try (c.y + full_h(c) > m.wy + m.wh)) { try c.y = m.wy + m.wh - full_h(c); }
+    try c.x = max_i(c.x, m.wx);
+    try c.y = max_i(c.y, m.wy);
+    try c.bw = c.widget ? 0 : BORDER;
+    try set_border_width(c.win, c.bw);
+    try set_border(c, NAVY);
+    try send_configure(c);
+    try apply_type(c);
+    try apply_hints(c);
+    try set_attribute(c.win, CW_EVENTS, EV_ENTER | EV_FOCUS | EV_PROPERTY | EV_STRUCTURE);
+    try grab_buttons(c, false);
+    if (!(try c.floating)) {
+        try c.floating = c.transient != 0 || c.fixed;
+        try c.oldstate = c.floating;
+    }
+    if (try c.floating) { try raise(c.win); }
+    if (r >= 0) { try attach_restored(c, restores[r].tile, restores[r].stack); }
+    else { try attach(c); try attach_stack(c); }
+    if (try (!empty(c.aitoken) || !empty(c.ptoken))) { try arrange_hidden(m, c.tags); }
+    try tidy_tags(m);
+    try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win);
+    try move_window(c.win, c.x + 2 * sw, c.y);         // some windows need to be told where they are
+    try request(12, 0, 5); try w32(c.win); try w16(12); try w16(0); try w32(c.w); try w32(c.h);
+    try c.hidden = true;
+    try set_wm_state(c, 1);
+    if (try (c.neverfocus || c.nofocusmanage)) {
+        try arrange(c.mon);
+        try map_window(c.win);
+        if (try c.widget) { try raise(c.win); }
+    } else {
+        if (try c.mon == selmon && try selmon.sel != null) { try unfocus(selmon.sel, false); }
+        try c.mon.sel = c;
+        try arrange(c.mon);
+        try map_window(c.win);
+        if (r >= 0 && try restores[r].fullscreen) { try set_fullscreen(c, true); }
+        try focus(null);
+    }
+    if (r >= 0) { try restores[r].used = false; }
+    try start_saving(c);
+    state_changed = true;
+}
+
+// The window is gone, or no longer ours.
+void unmanage(Client@ c, bool destroyed) {
+    Monitor@ m = try c.mon;
+    try forget_saved(c);
+    if (c == locked) { locked = null; keys_dirty = true; }
+    if (c == dragged) { try end_drag(); }
+    try detach(c);
+    try detach_stack(c);
+    if (!destroyed) {
+        try set_attribute(c.win, CW_EVENTS, 0);
+        try set_border_width(c.win, c.oldbw);
+        try ungrab_buttons(c.win);
+        try set_wm_state(c, 0);
+    }
+    try free c;
+    try tidy_tags(m);
+    try focus(null);
+    try list_clients();
+    try arrange(m);
+    state_changed = true;
+}
+
+void list_clients() {
+    try delete_property(root, A_NET_CLIENTS);
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        for (Client@ c = try m.clients; c != null; c = try c.next) {
+            try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win);
+        }
+    }
+}
+
+// Let in the windows that have said everything, in the order they came.
+void welcome() {
+    for (int i = 0; i < len(arrivals); i++) {
+        Client@ c = try arrivals[i];
+        if (!alive(c) || try (c.waiting > 0 || c.asked_launch)) { continue; }
+        try c.asked_launch = true;
+        if (try c.netpid > 0) { try c.pid = c.netpid; } else { try c.pid = c.respid; }
+        if (try c.pid > 1) {
+            try s_begin('l'); try s_int(c.win); try s_int(c.pid); try s_end();
+            try c.waiting += 1;
+        }
+    }
+    if (boot != RUNNING) { return; }
+    int done = 0;
+    while (done < len(arrivals)) {
+        Client@ c = try arrivals[done];
+        if (alive(c)) {
+            if (try c.waiting > 0) {
+                long left = ARRIVAL_MS - (now - try c.since);
+                if (left > 0L) { try wake_in(left); break; }
+                try say("a window took too long to say who it is");
+            }
+            done++;
+            if (try (c.managed || c.unredirected)) { continue; }
+            manage(c) catch (e) { print("manage:", e); try mend(); }
+        } else { done++; }
+    }
+    if (done == 0) { return; }
+    for (int i = done; i < len(arrivals); i++) { try arrivals[i - done] = try arrivals[i]; }
+    try resize(arrivals, len(arrivals) - done);
+}
+
+// --- windows that manage themselves: menus, tooltips ----------------------
+
+int overrides[*];      // shown ones, bottom to top
+
+void override_gone(int win) {
+    int k = 0;
+    for (int i = 0; i < len(overrides); i++) {
+        int o = try overrides[i];
+        if (o != win) { try overrides[k] = o; k++; }
+    }
+    if (k < len(overrides)) { try resize(overrides, k); }
+}
+
+void override_shown(int win) {
+    try override_gone(win);
+    try push(overrides, win);
+}
+
+// The X server put `win` right above `below`.
+void override_moved(int win, int below) {
+    int at = -1; int under = -1;
+    for (int i = 0; i < len(overrides); i++) {
+        if (try overrides[i] == win) { at = i; }
+        if (try overrides[i] == below) { under = i; }
+    }
+    if (at < 0 || at == under + 1) { return; }
+    int to = under < at ? under + 1 : under;
+    while (at < to) { try overrides[at] = try overrides[at + 1]; at++; }
+    while (at > to) { try overrides[at] = try overrides[at - 1]; at--; }
+    try overrides[to] = win;
+}
+
+void raise_overrides() { for (int i = 0; i < len(overrides); i++) { try raise(try overrides[i]); } }

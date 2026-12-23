@@ -1,0 +1,180 @@
+// Text in byte arrays. It ends at the first zero byte or with the array.
+
+int text_len(const byte[] s) {
+    int n = 0;
+    while (n < len(s) && (try s[n]) != 0) { n++; }
+    return n;
+}
+
+bool same(const byte[] a, const byte[] b) {
+    int n = try text_len(a);
+    if (n != try text_len(b)) { return false; }
+    for (int i = 0; i < n; i++) { if (try (a[i] != b[i])) { return false; } }
+    return true;
+}
+
+bool empty(const byte[] s) { return len(s) == 0 || (try s[0]) == 0; }
+
+// Whether `word` is somewhere in `s`.
+bool has(const byte[] s, const byte[] word) {
+    int n = try text_len(s);
+    int m = try text_len(word);
+    for (int at = 0; at + m <= n; at++) {
+        int k = 0;
+        while (k < m && try (s[at + k] == word[k])) { k++; }
+        if (k == m) { return true; }
+    }
+    return false;
+}
+
+bool starts(const byte[] s, const byte[] word) {
+    int m = try text_len(word);
+    if (len(s) < m) { return false; }
+    for (int i = 0; i < m; i++) { if (try (s[i] != word[i])) { return false; } }
+    return true;
+}
+
+// Append as much of `s` as fits; `dst` stays text.
+void cat(byte[] dst, const byte[] s) {
+    int at = try text_len(dst);
+    for (int i = 0; i < len(s) && at < len(dst) - 1; i++) {
+        byte ch = try s[i];
+        if (ch == 0) { break; }
+        try dst[at] = ch;
+        at++;
+    }
+    if (at < len(dst)) { try dst[at] = 0; }
+}
+
+void put(byte[] dst, const byte[] s) {
+    if (len(dst) == 0) { return; }
+    try dst[0] = 0;
+    try cat(dst, s);
+}
+
+void cat_char(byte[] dst, int ch) {
+    int at = try text_len(dst);
+    if (at + 1 < len(dst)) { try dst[at] = (byte)ch; try dst[at + 1] = 0; }
+}
+
+void cat_long(byte[] dst, long v) {
+    byte digits[24];
+    int n = 0;
+    if (v < 0L) { try cat_char(dst, '-'); }
+    while (n == 0 || v != 0L) {
+        int d = (int)(v % 10L);
+        try digits[n] = (byte)('0' + (d < 0 ? -d : d));
+        n++;
+        v /= 10L;
+    }
+    while (n > 0) { n--; try cat_char(dst, try digits[n]); }
+}
+
+void cat_int(byte[] dst, int v) { try cat_long(dst, (long)v); }
+
+int hex_digit(int v) { return v < 10 ? '0' + v : 'a' + v - 10; }
+
+int hex_value(int ch) {
+    if (ch >= '0' && ch <= '9') { return ch - '0'; }
+    if (ch >= 'a' && ch <= 'f') { return ch - 'a' + 10; }
+    if (ch >= 'A' && ch <= 'F') { return ch - 'A' + 10; }
+    return -1;
+}
+
+// `width` 0: as many digits as it takes.
+void cat_hex(byte[] dst, long v, int width) {
+    int n = width;
+    if (n == 0) {
+        n = 1;
+        while (n < 16 && ((v >> (4 * n)) & 0xFFFFFFFFFFFFFFFL) != 0L) { n++; }
+    }
+    while (n > 0) { n--; try cat_char(dst, try hex_digit((int)((v >> (4 * n)) & 15L))); }
+}
+
+// --- reading text: a cursor over one buffer -------------------------------
+
+byte page[262144];
+int page_len;
+int page_at;
+
+int peek() { return page_at < page_len ? (int)(try page[page_at]) : -1; }
+
+void skip_spaces() { while (try peek() == ' ') { page_at++; } }
+
+bool read_number() {
+    try skip_spaces();
+    bool minus = try peek() == '-';
+    if (minus) { page_at++; }
+    int from = page_at;
+    long v = 0L;
+    while (try peek() >= '0' && try peek() <= '9') { v = v * 10L + (long)(try peek() - '0'); page_at++; }
+    number = minus ? -v : v;
+    return page_at > from;
+}
+long number;     // what read_number() read
+
+// The next number, or `other` if there is none.
+int next_int(int other) { return try read_number() ? (int)number : other; }
+
+// Up to (not including) `stop` or the end of the line.
+void read_until(byte[] dst, int stop) {
+    int n = 0;
+    while (try peek() >= 0 && try peek() != stop && try peek() != '\n') {
+        if (n < len(dst) - 1) { try dst[n] = try page[page_at]; n++; }
+        page_at++;
+    }
+    try dst[n] = 0;
+}
+
+void next_line() {
+    while (try peek() >= 0 && try peek() != '\n') { page_at++; }
+    page_at++;
+}
+
+// --- one document being written: a save file, the state ---------------------
+
+byte doc[262144];
+int doc_len;
+
+void d_char(int ch) { try doc[doc_len] = (byte)ch; doc_len++; }
+
+void d_text(const byte[] s) {
+    for (int i = 0; i < len(s); i++) {
+        byte ch = try s[i];
+        if (ch == 0) { return; }
+        try d_char(ch);
+    }
+}
+
+void d_long(long v) {
+    byte digits[24];
+    try cat_long(digits, v);
+    try d_text(digits);
+}
+
+void d_int(int v) { try d_long((long)v); }
+
+// " 12"
+void d_field(int v) { try d_char(' '); try d_int(v); }
+
+// "name=12\n"
+void d_line(const byte[] name, int v) {
+    try d_text(name); try d_char('='); try d_int(v); try d_char('\n');
+}
+
+// --- numbers nobody can guess ----------------------------------------------
+
+byte noise[1024];    // from the system, by way of the starter
+int noise_at;
+long noise_mix;
+
+long random_long() {
+    if (noise_at + 8 > len(noise)) { noise_at = 0; }
+    long v = ((long)try get_int(noise, noise_at) << 32) ^ (long)try get_int(noise, noise_at + 4);
+    noise_at += 8;
+    noise_mix += 0x9E3779B97F4A7C15L + time_us();
+    v ^= noise_mix;
+    v = (v ^ ((v >> 30) & 0x3FFFFFFFFL)) * 0xBF58476D1CE4E5B9L;
+    v = (v ^ ((v >> 27) & 0x1FFFFFFFFFL)) * 0x94D049BB133111EBL;
+    return v ^ ((v >> 31) & 0x1FFFFFFFFL);
+}

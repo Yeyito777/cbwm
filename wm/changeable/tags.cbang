@@ -1,0 +1,257 @@
+// Workspaces: bits in a window's `tags`, numbered from the left. They come and
+// go, so everything kept by position moves along when one does.
+
+int insert_bit(int bits, int pos) {
+    int lower = (1 << pos) - 1;
+    return (bits & lower) | ((bits & ~lower) << 1);
+}
+
+int remove_bit(int bits, int pos) {
+    int lower = (1 << pos) - 1;
+    return (bits & lower) | ((bits >> 1) & ~lower);
+}
+
+int swap_bits(int bits, int a, int b) {
+    if ((((bits >> a) ^ (bits >> b)) & 1) != 0) { return bits ^ ((1 << a) | (1 << b)); }
+    return bits;
+}
+
+long new_tag_id() {
+    for (int k = 0; k < 1000; k++) {
+        long id = try random_long();
+        bool used = id == 0L;
+        for (Monitor@ m = mons; m != null; m = try m.next) { if (try tag_with(m, id) >= 0) { used = true; } }
+        if (!used) { return id; }
+    }
+    fail TooBig;
+}
+
+int tag_with(Monitor@ m, long id) {
+    for (int i = 0; i < try m.numtags; i++) { if (try m.tags[i].id == id) { return i; } }
+    return -1;
+}
+
+int occupants(Monitor@ m, int pos) {
+    int n = 0;
+    for (Client@ c = try m.clients; c != null; c = try c.next) { if (try (!c.widget && (c.tags & (1 << pos)) != 0)) { n++; } }
+    return n;
+}
+
+// Make a workspace at `pos`, moving the ones from there on to the right.
+// What is in view stays in view.
+bool insert_tag(Monitor@ m, int pos) {
+    int n = try m.numtags;
+    if (n >= MAX_TAGS || pos < 0 || pos > n) { return false; }
+    try m.tagset[0] = insert_bit(m.tagset[0], pos);
+    try m.tagset[1] = insert_bit(m.tagset[1], pos);
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        try c.tags = insert_bit(c.tags, pos);
+        if (try c.widget) { try c.tags = c.tags | (1 << pos); }
+    }
+    for (int i = n; i > pos; i--) { try m.tags[i] = m.tags[i - 1]; }
+    Tag fresh;
+    try m.tags[pos] = fresh;
+    try m.tags[pos].id = new_tag_id();
+    try m.numtags = n + 1;
+    try files_tag_inserted(m, pos);
+    try draw_bar(m);
+    state_changed = true;
+    return true;
+}
+
+// Take a workspace out. Windows only on it go to what is in view.
+void remove_tag(Monitor@ m, int pos) {
+    int bit = 1 << pos;
+    long id = try m.tags[pos].id;
+    try placements_lost(id);
+    for (int s = 0; s < 2; s++) {
+        try m.tagset[s] = remove_bit(m.tagset[s] & ~bit, pos);
+        if (try m.tagset[s] == 0) { try m.tagset[s] = 1; }
+    }
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        try c.tags = remove_bit(c.tags & ~bit, pos);
+        if (try c.tags == 0) { try c.tags = view_of(m); }
+    }
+    int n = try m.numtags - 1;
+    for (int i = pos; i < n; i++) { try m.tags[i] = m.tags[i + 1]; }
+    Tag none;
+    try m.tags[n] = none;
+    try m.numtags = n;
+    try files_tag_removed(m, pos);
+    try draw_bar(m);
+    state_changed = true;
+}
+
+void swap_tags(Monitor@ m, int a, int b) {
+    if (a == b) { return; }
+    try m.tagset[0] = swap_bits(m.tagset[0], a, b);
+    try m.tagset[1] = swap_bits(m.tagset[1], a, b);
+    for (Client@ c = try m.clients; c != null; c = try c.next) { try c.tags = swap_bits(c.tags, a, b); }
+    Tag t = try m.tags[a];
+    try m.tags[a] = m.tags[b];
+    try m.tags[b] = t;
+    try files_tags_swapped(m, a, b);
+    state_changed = true;
+}
+
+// 0 switches back to the previous view.
+void view(int bits) {
+    if (locked != null) { return; }
+    int mask = try tag_mask(selmon);
+    if (bits != 0 && (bits & mask) == 0) { return; }
+    if ((bits & mask) == try view_of(selmon)) { return; }
+    try selmon.seltags = selmon.seltags ^ 1;
+    if ((bits & mask) != 0) { try selmon.tagset[selmon.seltags] = bits & mask; }
+    try focus(null);
+    try arrange(selmon);
+}
+
+void tag_client(Client@ c, int bits) {
+    if (try c.widget) { return; }
+    try c.tags = bits;
+    try tidy_tags(c.mon);
+    if (!alive(c)) { return; }
+    try save(c);
+    state_changed = true;
+}
+
+// --- workspaces that belong to somebody ------------------------------------
+
+// An agent's workspace, or one made for a placement, goes away with its last
+// window, and becomes an ordinary one as soon as something else moves in.
+void tidy_tags(Monitor@ m) {
+    if (m == null || settling) { return; }
+    int i = 0;
+    while (i < try m.numtags) {
+        if (try (m.tags[i].closing || (!m.tags[i].ai && !m.tags[i].placed))) { i++; continue; }
+        int bit = 1 << i;
+        int inside = 0;
+        bool strange_ai = false; bool strange_place = false;
+        for (Client@ c = try m.clients; c != null; c = try c.next) {
+            if (try (c.widget || (c.tags & bit) == 0)) { continue; }
+            inside++;
+            if (try (empty(c.aitoken) || !same(c.aitoken, m.tags[i].aitoken))) { strange_ai = true; }
+            if (try (empty(c.ptoken) || !same(c.ptoken, m.tags[i].ptoken))) { strange_place = true; }
+        }
+        if (inside > 0) {
+            if (strange_ai && try m.tags[i].ai) {
+                byte line[640];
+                try put(line, "workspace "); try cat_int(line, i + 1);
+                try cat(line, " is no longer the agent's ("); try cat(line, m.tags[i].aitoken); try cat(line, "): another window is on it");
+                try say(line);
+                try free_agent_tag(m, i);
+            }
+            if (strange_place && try m.tags[i].placed) { try free_placed_tag(m, i, true); }
+            i++;
+            continue;
+        }
+        if (try m.tags[i].pending) { i++; continue; }
+        if (try m.numtags <= 1) {
+            try free_agent_tag(m, i);
+            try free_placed_tag(m, i, true);
+            i++;
+            continue;
+        }
+        bool seen = try view_of(m) == bit;
+        try remove_tag(m, i);
+        if (seen) { try m.tagset[m.seltags] = 1 << min_i(i, m.numtags - 1); }
+    }
+}
+
+void free_agent_tag(Monitor@ m, int pos) {
+    try m.tags[pos].ai = false;
+    try fill(m.tags[pos].aitoken, 0);
+    try fill(m.tags[pos].ailabel, 0);
+    try draw_bar(m);
+    state_changed = true;
+}
+
+void free_placed_tag(Monitor@ m, int pos, bool keep) {
+    if (keep) { try placement_kept(m.tags[pos].ptoken); }
+    try m.tags[pos].placed = false;
+    try m.tags[pos].pending = false;
+    try fill(m.tags[pos].ptoken, 0);
+    try fill(m.tags[pos].plabel, 0);
+    state_changed = true;
+}
+
+// --- deleting a workspace with its windows ----------------------------------
+
+const int END_MS = 5000;     // how long programs get to end by themselves
+
+struct Closing { long id; int side; long until; bool killed; }
+Closing closings[*];
+
+// Ask a window's program to end.
+void end_client(Client@ c) {
+    if (try c.pid > 1) { try signal(c.pid, SIGTERM); }
+    else if (try c.takes_delete) { try send_protocol(c.win, A_WM_DELETE); }
+    else { try kill_x_client(c.win); }
+}
+
+void kill_client(Client@ c) {
+    if (try c.pid > 1) { try signal(c.pid, SIGKILL); }
+    try kill_x_client(c.win);
+}
+
+// `side`: which neighbour comes into view after it, -1 the left one.
+void delete_tag(Monitor@ m, int pos, int side) {
+    if (try m.numtags <= 1 || try m.tags[pos].closing) { return; }
+    int open = 0;
+    for (int i = 0; i < try m.numtags; i++) { if (!(try m.tags[i].closing)) { open++; } }
+    if (open <= 1) { return; }
+    try m.tags[pos].closing = true;
+    int bit = 1 << pos;
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        if (try (c.tags == bit && !c.widget)) { try end_client(c); }
+    }
+    Closing k;
+    k.id = try m.tags[pos].id;
+    k.side = side;
+    k.until = now + (long)END_MS;
+    try push(closings, k);
+    try step_closings();
+}
+
+// Finish the deletions whose windows are gone.
+void step_closings() {
+    int i = 0;
+    while (i < len(closings)) {
+        Closing k = try closings[i];
+        Monitor@ m = mons;
+        while (m != null && try tag_with(m, k.id) < 0) { m = try m.next; }
+        bool done = m == null;
+        if (!done) {
+            int pos = try tag_with(m, k.id);
+            int bit = 1 << pos;
+            int left = 0;
+            for (Client@ c = try m.clients; c != null; c = try c.next) { if (try (c.tags == bit && !c.widget)) { left++; } }
+            if (left > 0 && now < k.until) { try wake_in(k.until - now); }
+            else if (left > 0 && !k.killed) {
+                for (Client@ c = try m.clients; c != null; c = try c.next) {
+                    if (try (c.tags == bit && !c.widget)) { try kill_client(c); }
+                }
+                try closings[i].killed = true;
+                try closings[i].until = now + 1000L;
+                try wake_in(1000L);
+            } else {
+                bool seen = (try view_of(m) & bit) != 0;
+                try remove_tag(m, pos);
+                if (seen) {
+                    int n = try m.numtags;
+                    int to = k.side < 0 && pos > 0 ? pos - 1 : try min_i(pos, n - 1);
+                    try m.seltags = m.seltags ^ 1;
+                    try m.tagset[m.seltags] = 1 << to;
+                }
+                try focus(null);
+                try arrange(m);
+                try tidy_tags(m);
+                done = true;
+            }
+        }
+        if (done) {
+            for (int j = i + 1; j < len(closings); j++) { try closings[j - 1] = try closings[j]; }
+            try resize(closings, len(closings) - 1);
+        } else { i++; }
+    }
+}

@@ -1,0 +1,163 @@
+// The process that started this one does what C! programs cannot do: it reads
+// /proc, starts and ends programs, writes files and rasterizes fonts. Every
+// request is `length, letter, fields`; numbers are four bytes, text ends in a
+// zero byte. See starter/main.c.
+
+byte sin[8388608]; int sin_len;
+byte sout[4194304]; int sout_len;
+int sconn;
+bool greeted;
+int frame_at;
+
+bool persist;          // keep the session and bring it back
+bool handed_over;      // the windows are there already
+byte cookie[64]; int cookie_len;
+byte runtime_dir[1024];
+byte ipc_path[256];
+byte old_state[262144]; int old_state_len;   // what the program before this one said about itself
+
+void s_begin(int letter) {
+    frame_at = sout_len;
+    sout_len += 4;
+    try sout[sout_len] = (byte)letter; sout_len++;
+}
+void s_end() { try put_int(sout, frame_at, sout_len - frame_at - 4); }
+void s_int(int v) { try put_int(sout, sout_len, v); sout_len += 4; }
+void s_text(const byte[] s) {
+    for (int i = 0; i < len(s); i++) {
+        byte ch = try s[i];
+        if (ch == 0) { break; }
+        try sout[sout_len] = ch; sout_len++;
+    }
+    try sout[sout_len] = 0; sout_len++;
+}
+void s_doc() {
+    for (int i = 0; i < doc_len; i++) { try sout[sout_len + i] = try doc[i]; }
+    sout_len += doc_len;
+}
+
+void send_starter() {
+    if (sout_len == 0 || sconn == 0) { return; }
+    int sent = try tcp_send(sconn, sout, sout_len);
+    if (sent <= 0) { return; }
+    for (int i = sent; i < sout_len; i++) { try sout[i - sent] = try sout[i]; }
+    sout_len -= sent;
+}
+
+// A line for the log.
+void say(const byte[] text) {
+    print(text);
+    if (sconn == 0) { return; }
+    try s_begin('o'); try s_text("cbwm: "); sout_len--; try s_text(text); sout_len--; try s_text("\n"); sout_len--;
+    try s_end();
+}
+
+void run_command(int id, const byte[] dir, const byte[] command) {
+    try s_begin('x'); try s_int(id); try s_text(dir); try s_text(command); try s_end();
+}
+
+const int SIGKILL = 9;
+const int SIGTERM = 15;
+void signal(int pid, int which) {
+    if (pid <= 1) { return; }
+    try s_begin('k'); try s_int(pid); try s_int(which); try s_end();
+}
+
+void file_op(int letter, const byte[] path) { try s_begin(letter); try s_text(path); try s_end(); }
+void rename_file(const byte[] a, const byte[] b) { try s_begin('r'); try s_text(a); try s_text(b); try s_end(); }
+
+// --- what it sends ------------------------------------------------------------
+
+int sin_at;       // reading position in the frame at hand
+int sin_stop;
+
+int f_int() {
+    if (sin_at + 4 > sin_stop) { fail OutOfBounds; }
+    int v = try get_int(sin, sin_at);
+    sin_at += 4;
+    return v;
+}
+
+void f_text(byte[] dst) {
+    int n = 0;
+    while (sin_at < sin_stop && try sin[sin_at] != 0) {
+        if (n < len(dst) - 1) { try dst[n] = try sin[sin_at]; n++; }
+        sin_at++;
+    }
+    try dst[n] = 0;
+    sin_at++;
+}
+
+void told_hello() {
+    int flags = try f_int();
+    persist = (flags & 1) != 0;
+    handed_over = (flags & 2) != 0;
+    cookie_len = try f_int();
+    for (int i = 0; i < cookie_len; i++) { try cookie[i] = try sin[sin_at + i]; }
+    sin_at += cookie_len;
+    for (int i = 0; i < len(noise); i++) { try noise[i] = try sin[sin_at + i]; }
+    sin_at += len(noise);
+    try f_text(runtime_dir);
+    try f_text(ipc_path);
+    old_state_len = try f_int();
+    for (int i = 0; i < old_state_len; i++) { try old_state[i] = try sin[sin_at + i]; }
+    greeted = true;
+}
+
+void told_launch() {
+    int win = try f_int();
+    Client@ c = try find_any(win);
+    int n = try f_int();
+    if (c == null) { return; }
+    try c.npids = n;
+    for (int i = 0; i < n; i++) { try c.pids[i] = try f_int(); }
+    byte text[256];
+    try f_text(c.launch_place);
+    try f_text(c.launch_token);
+    try f_text(c.launch_label);
+    try f_text(text);                 // the policy; there is only one
+    try f_text(text);
+    try c.parent_window = 0;
+    page_len = copy(page, text); page_at = 0;
+    if (try read_number()) { try c.parent_window = (int)number; }
+    try c.waiting -= 1;
+}
+
+void starter_frame(int at, int size) {
+    sin_at = at + 1;
+    sin_stop = at + size;
+    int letter = try sin[at];
+    switch (letter) {
+        case 'h': try told_hello();
+        case 'l': try told_launch();
+        case 'f': try told_font();
+        case 'g': try told_glyph();
+        case 's': try told_session();
+        case 'x': try told_started();
+        case 't': try begin_quit();
+        case 'r': try begin_restart();
+    }
+}
+
+// False once the starter is gone.
+bool receive_starter() {
+    for (int k = 0; k < 64; k++) {
+        int n = tcp_recv(sconn, piece) catch -1;
+        if (n < 0) { return false; }
+        if (n == 0) { break; }
+        for (int i = 0; i < n; i++) { try sin[sin_len + i] = try piece[i]; }
+        sin_len += n;
+    }
+    int at = 0;
+    while (sin_len - at >= 4) {
+        int size = try get_int(sin, at);
+        if (sin_len - at - 4 < size) { break; }
+        starter_frame(at + 4, size) catch (e) { print("from the starter:", (int)try sin[at + 4], e); }
+        at += 4 + size;
+    }
+    if (at > 0) {
+        for (int i = at; i < sin_len; i++) { try sin[i - at] = try sin[i]; }
+        sin_len -= at;
+    }
+    return true;
+}

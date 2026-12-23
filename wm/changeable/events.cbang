@@ -1,0 +1,272 @@
+// What the X server says.
+
+int s16(int v) { return v >= 32768 ? v - 65536 : v; }
+
+// The full number of a request from the 16 bits an event carries.
+int full_seq(int low) { return xseq - ((xseq - low) & 65535); }
+
+void event(int at) {
+    int code = try (xin[at] & 127);
+    bool sent = try (xin[at] >= 128);
+    if (code == 20) { try on_map_request(try get_int(xin, at + 8)); return; }
+    if (code == 17) { try on_gone(try get_int(xin, at + 8), true, false); return; }
+    if (code == 18) { try on_gone(try get_int(xin, at + 8), false, sent); return; }
+    if (code == 28) { try on_property(try get_int(xin, at + 4), try get_int(xin, at + 8), try xin[at + 16] == 1); return; }
+    if (code == 34) { if (try xin[at + 4] != 2) { try ask_keyboard(); } return; }
+    if (code == 22) { try on_configured(at); return; }
+    if (code == 23) { try on_configure_request(at); return; }
+    if (boot != RUNNING) { return; }
+    int win = try get_int(xin, at + 12);
+    if (code >= 2 && code <= 7) {
+        int rx = try s16(try get_short(xin, at + 20));
+        int ry = try s16(try get_short(xin, at + 22));
+        int mods = try get_short(xin, at + 28);
+        int detail = try xin[at + 1];
+        pointer_x = rx; pointer_y = ry;
+        if (code == 2 || code == 3) { try on_key(detail, mods, code == 3); }
+        if (code == 4 && dragged == null) { try on_button(win, s16(get_short(xin, at + 24)), detail, mods, rx, ry); }
+        if (code == 5 && dragged != null) { try end_drag(); }
+        if (code == 6) { try on_motion(win, rx, ry, try get_int(xin, at + 4)); }
+        if (code == 7) { try on_enter(win, detail, try xin[at + 30], try full_seq(try get_short(xin, at + 2)), rx, ry); }
+        return;
+    }
+    if (code == 9) {
+        Client@ sel = try selmon.sel;
+        if (sel != null && try (get_int(xin, at + 4) != sel.win)) { try give_focus(sel); }
+    }
+    if (code == 12 && try get_short(xin, at + 16) == 0) {
+        int bar = try get_int(xin, at + 4);
+        for (Monitor@ m = mons; m != null; m = try m.next) {
+            if (try m.barwin == bar) { try m.bar_lost = true; try m.bar_dirty = true; }
+        }
+    }
+    if (code == 19 && try get_int(xin, at + 4) == root && try xin[at + 12] != 0) {
+        int shown_win = try get_int(xin, at + 8);
+        for (Monitor@ m = mons; m != null; m = try m.next) { if (try m.barwin == shown_win) { return; } }
+        try override_shown(shown_win);
+        try raise(shown_win);
+    }
+    if (code == 33) { try on_message(at); }
+}
+int pointer_x; int pointer_y;
+
+void on_map_request(int win) {
+    Client@ c = try find_any(win);
+    if (c == null) { try announce(win); return; }
+    try c.scanned = false;               // found at the start, and now it wants to be seen
+}
+
+void on_gone(int win, bool destroyed, bool sent) {
+    try override_gone(win);
+    Client@ c = try find_any(win);
+    if (c == null) { return; }
+    if (!(try c.managed)) { if (destroyed) { try free c; } return; }
+    if (sent) { try set_wm_state(c, 0); return; }
+    try unmanage(c, destroyed);
+}
+
+void on_property(int win, int atom, bool deleted) {
+    if (win == root) {
+        if (atom == A_WM_NAME) { try ask_property(root, A_WM_NAME, 64, false, (int)P_STATUS, null); }
+        return;
+    }
+    Client@ c = try find_any(win);
+    int what = try question_for(atom);
+    if (c == null || what < 0) { return; }
+    if (deleted && try c.managed && atom != A_SAVE_ARGV && atom != A_NET_NAME && atom != A_WM_NAME) { return; }
+    if (what == (int)P_TYPE) { try ask_about(c, P_STATE); }
+    try ask_about(c, told_from(what));
+}
+
+Told told_from(int what) {
+    switch (what) {
+        case 0: return P_NETNAME;
+        case 1: return P_NAME;
+        case 2: return P_CLASS;
+        case 3: return P_TRANSIENT;
+        case 4: return P_HINTS;
+        case 5: return P_SIZE;
+        case 6: return P_STATE;
+        case 7: return P_TYPE;
+        case 8: return P_PID;
+        case 9: return P_PROTOCOLS;
+        case 10: return P_SAVE;
+        case 11: return P_WMSTATE;
+        case 12: return P_HANDOVER;
+        case 13: return P_CWD;
+        case 14: return P_STATUS;
+        case 15: return P_RESOURCES;
+        default: return P_OLD_STATE;
+    }
+}
+
+void on_configured(int at) {
+    int win = try get_int(xin, at + 8);
+    int w = try get_short(xin, at + 20); int h = try get_short(xin, at + 22);
+    if (win == root) {
+        sw = w; sh = h;
+        if (boot == RUNNING) { try ask_screens(); }
+        return;
+    }
+    if (len(overrides) > 0) { try override_moved(win, try get_int(xin, at + 12)); }
+    Client@ c = try find_any(win);
+    if (c != null && !(try c.managed)) {
+        try c.x = s16(get_short(xin, at + 16)); try c.y = s16(get_short(xin, at + 18));
+        try c.w = w; try c.h = h;
+    }
+}
+
+void on_configure_request(int at) {
+    int win = try get_int(xin, at + 8);
+    int mask = try get_short(xin, at + 26);
+    int x = try s16(try get_short(xin, at + 16)); int y = try s16(try get_short(xin, at + 18));
+    int w = try get_short(xin, at + 20); int h = try get_short(xin, at + 22);
+    int bw = try get_short(xin, at + 24);
+    Client@ c = try find_client(win);
+    if (c == null) {
+        int n = 0;
+        for (int i = 0; i < 7; i++) { if ((mask & (1 << i)) != 0) { n++; } }
+        try request(12, 0, 3 + n); try w32(win); try w16(mask & 127); try w16(0);
+        if ((mask & 1) != 0) { try w32(x); }
+        if ((mask & 2) != 0) { try w32(y); }
+        if ((mask & 4) != 0) { try w32(w); }
+        if ((mask & 8) != 0) { try w32(h); }
+        if ((mask & 16) != 0) { try w32(bw); }
+        if ((mask & 32) != 0) { try w32(get_int(xin, at + 12)); }
+        if ((mask & 64) != 0) { try w32(xin[at + 1]); }
+        return;
+    }
+    if ((mask & 16) != 0) { try c.bw = c.fullscreen ? 0 : bw; return; }
+    Monitor@ m = try c.mon;
+    if (!(try c.floating) && try tiled(m)) { try send_configure(c); return; }
+    if ((mask & 1) != 0) { try c.oldx = c.x; try c.x = m.mx + x; }
+    if ((mask & 2) != 0) { try c.oldy = c.y; try c.y = m.my + y; }
+    if ((mask & 4) != 0) { try c.oldw = c.w; try c.w = w; }
+    if ((mask & 8) != 0) { try c.oldh = c.h; try c.h = h; }
+    if (try (c.x + c.w > m.mx + m.mw && c.floating)) { try c.x = m.mx + (m.mw / 2 - full_w(c) / 2); }
+    if (try (c.y + c.h > m.my + m.mh && c.floating)) { try c.y = m.my + (m.mh / 2 - full_h(c) / 2); }
+    if ((mask & 3) != 0 && (mask & 12) == 0) { try send_configure(c); }
+    if (try visible(c)) { try place_window(c.win, c.x, c.y, c.w, c.h); }
+    state_changed = true;
+}
+
+Monitor@ motion_on;
+void on_motion(int win, int x, int y, int time) {
+    if (dragged != null) { if (drag_on) { try drag_to(x, y, time); } return; }
+    if (locked != null || win != root) { return; }
+    Monitor@ m = try monitor_at(x, y, 1, 1);
+    if (m != motion_on && motion_on != null && m != selmon) { try switch_monitor(m); try focus(null); }
+    motion_on = m;
+}
+
+void on_enter(int win, int detail, int mode, int seq, int x, int y) {
+    if (quiet_until - seq >= 0 || dragged != null) { return; }
+    if ((mode != 0 || detail == 2) && win != root) { return; }
+    Client@ c = try find_client(win);
+    Monitor@ m = c != null ? try c.mon : try monitor_of(win, x, y);
+    if (locked != null && c != locked) { return; }
+    if (c != null && !(try focusable(c))) { return; }
+    if (m != selmon) { try switch_monitor(m); }
+    else if (c == null || c == try selmon.sel) { return; }
+    try focus(c);
+}
+
+void on_message(int at) {
+    Client@ c = try find_client(try get_int(xin, at + 4));
+    if (c == null) { return; }
+    int kind = try get_int(xin, at + 8);
+    if (kind == A_NET_STATE) {
+        if (try (get_int(xin, at + 16) != A_NET_FULLSCREEN && get_int(xin, at + 20) != A_NET_FULLSCREEN)) { return; }
+        int how = try get_int(xin, at + 12);
+        try set_fullscreen(c, how == 1 || (how == 2 && !c.fullscreen));
+    } else if (kind == A_NET_ACTIVE) {
+        if (c != try selmon.sel && !(try c.urgent)) { try set_urgent(c, true); try draw_bars(); }
+    }
+}
+
+// --- answers ---------------------------------------------------------------------
+
+void answer(Ask a, int at, int size, bool ok) {
+    switch (a.what) {
+        case ASK_ATOM: if (ok) { try told_atom(a.arg, try get_int(xin, at + 8)); }
+        case ASK_EXTENSION:
+            int first = ok && try xin[at + 8] != 0 ? try xin[at + 9] : 0;
+            if (a.arg == 0) { XINERAMA = first; }
+            if (a.arg == 1) { XRES = first; }
+            if (a.arg == 2) { XKB = first; }
+        case ASK_KEYMAP: if (ok) { try told_keymap(at, size); }
+        case ASK_MODIFIERS: if (ok) { try told_modifiers(at); }
+        case ASK_POINTER: if (ok) { try told_pointer(try s16(try get_short(xin, at + 16)), try s16(try get_short(xin, at + 18))); }
+        case ASK_SCREENS: try told_screens(at, ok ? try get_int(xin, at + 8) : 0);
+        case ASK_TREE:
+            for (int i = 0; ok && i < try get_short(xin, at + 16); i++) {
+                int win = try get_int(xin, at + 32 + 4 * i);
+                if ((win & ~id_mask) == id_base) { continue; }      // our own
+                try announce(win);
+                Client@ c = try find_any(win);
+                if (c != null) { try c.scanned = true; }
+            }
+        case ASK_ATTRIBUTES:
+            if (!alive(a.c)) { return; }
+            try a.c.waiting -= 1;
+            try a.c.viewable = ok && xin[at + 26] == 2;
+            try a.c.unredirected = !ok || xin[at + 27] != 0;
+        case ASK_GEOMETRY:
+            if (!alive(a.c)) { return; }
+            try a.c.waiting -= 1;
+            if (!ok) { return; }
+            try a.c.x = s16(get_short(xin, at + 12)); try a.c.y = s16(get_short(xin, at + 14));
+            try a.c.w = get_short(xin, at + 16); try a.c.h = get_short(xin, at + 18);
+            try a.c.oldbw = get_short(xin, at + 20);
+            try a.c.bw = 0;
+        case ASK_PROPERTY: try told_property(told_from(a.arg), a.c, at, ok);
+        case ASK_OWNER:
+            if (!alive(a.c)) { return; }
+            try a.c.waiting -= 1;
+            // one answer: which client, which of its ids, 4 bytes: the pid
+            if (ok && size >= 48 && try get_int(xin, at + 8) > 0 && try get_int(xin, at + 40) >= 4) { try a.c.respid = get_int(xin, at + 44); }
+        case ASK_GRAB:
+            if (dragged == null || dragged != a.c) { return; }
+            if (ok && try xin[at + 1] == 0) { drag_on = true; } else { dragged = null; }
+        default: return;
+    }
+}
+
+void on_error(int at) {
+    if (refusal_open && try get_short(xin, at + 2) == (refusal_seq & 65535)) { other_wm = true; return; }
+    int code = try xin[at + 1];
+    int op = try xin[at + 10];
+    // Windows come and go while requests about them are under way.
+    if (code == 3 || code == 9 || (code == 8 && (op == 42 || op == 12)) || (code == 10 && (op == 28 || op == 33))) { return; }
+    print("X error", code, "request", op, "resource", try get_int(xin, at + 4));
+}
+
+void handle_x() {
+    int at = 0;
+    if (!xready) { at = try greeting(); if (at == 0) { return; } }
+    while (xin_len - at >= 32) {
+        int kind = try xin[at];
+        int size = 32;
+        if (kind == 1 || (kind & 127) == 35) { size += 4 * try get_int(xin, at + 4); }
+        if (xin_len - at < size) { break; }
+        if (kind <= 1) {
+            int low = try get_short(xin, at + 2);
+            bool asked = ask_first != ask_end && (try asks[ask_first & (ASKS - 1)].seq & 65535) == low;
+            if (asked) {
+                Ask a = try asks[ask_first & (ASKS - 1)];
+                ask_first += 1;
+                answer(a, at, size, kind == 1) catch (e) { print("answer", (int)a.what, a.arg, e); try mend(); }
+            } else if (kind == 0) { try on_error(at); }
+        } else {
+            // One bad event costs that event and nothing else.
+            event(at) catch (e) { print("event", kind & 127, e); try mend(); }
+        }
+        at += size;
+    }
+    if (at == 0) { return; }
+    int left = xin_len - at;
+    int i = 0;
+    while (i + 4 <= left) { try put_int(xin, i, try get_int(xin, at + i)); i += 4; }
+    while (i < left) { try xin[i] = try xin[at + i]; i++; }
+    xin_len = left;
+}

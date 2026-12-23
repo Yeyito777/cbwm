@@ -1,0 +1,237 @@
+// The desktop: monitors, each with its workspaces ("tags") and windows.
+
+const int MAX_TAGS = 31;   // one bit each in an int
+
+enum Layout { COLUMNS, TILES, FLOATING, MONOCLE }
+const int LAYOUTS = 4;
+
+struct Tag {
+    long id;                 // stays with the workspace wherever it moves
+    bool closing;            // its windows were told to end; it goes once they have
+    bool ai;                 // made for an agent's windows, gone with the last of them
+    byte aitoken[256];
+    byte ailabel[256];
+    bool placed;             // the same for a placement made over IPC
+    bool pending;            // ...whose first window has not come yet
+    byte ptoken[40];
+    byte plabel[128];
+}
+
+struct Monitor {
+    Monitor@ next;
+    int num;
+    int mx; int my; int mw; int mh;   // the screen
+    int wx; int wy; int ww; int wh;   // without the bar
+    int by;                           // the bar
+    int barwin;
+    bool showbar;
+    bool bar_dirty;                   // draw it at the end of this tick
+    bool bar_lost;                    // what is on screen is unknown
+    int numtags;
+    Tag tags[31];
+    int tagset[2];                    // the view and the previous one
+    int seltags;
+    int lt[2];                        // the layout and the previous one
+    int sellt;
+    float mfact;
+    int nmaster;
+    byte symbol[16];
+    Client@ clients;                  // tiling order
+    Client@ stack;                    // most recently focused first
+    Client@ sel;
+}
+
+struct Client {
+    int win;
+    bool managed;            // false: just announced, or found at the start
+    int waiting;             // answers still on the way about it
+    bool asked_launch;
+    long since;
+    bool viewable; bool iconic; bool unredirected;
+    bool scanned;            // found at the start, not asking to be shown
+
+    // What its properties say, as last told.
+    byte netname[256]; byte oldname[256]; byte name[256];
+    byte kind[128]; byte instance[128];    // WM_CLASS
+    int transient;
+    int netpid; int respid; int pid;
+    bool takes_focus; bool takes_delete;   // WM_PROTOCOLS
+    int hints[9]; int nhints;              // WM_HINTS
+    int size[18]; int nsize;               // WM_NORMAL_HINTS
+    int netstate; int nettype;
+    byte saveargv[4096];                   // _DWM_SAVE_ARGV: the command that brings it back
+    byte handover[256];                    // its place under the window manager before this one
+
+    // Where its program came from.
+    int pids[25]; int npids;               // itself and its ancestors
+    int parent_window;                     // WINDOWID in its environment
+    byte launch_place[256]; byte launch_token[256]; byte launch_label[256];
+
+    Client@ next; Client@ snext; Monitor@ mon;
+    int tags;
+    int x; int y; int w; int h;
+    int oldx; int oldy; int oldw; int oldh;
+    int bw; int oldbw;
+    int basew; int baseh; int incw; int inch; int maxw; int maxh; int minw; int minh;
+    float mina; float maxa;
+    int column;                            // steps wider or narrower than its share
+    bool fixed; bool floating; bool oldstate; bool fullscreen; bool urgent; bool hidden;
+    bool neverfocus; bool nofocusmanage; bool widget;
+    byte aitoken[256]; byte ailabel[256];
+    byte ptoken[40];
+
+    int savetag; int savemon; int savepid; // where its save file is
+    long savehash;                         // what is in it
+    int restoretile; int restorestack;     // -1: not from a session
+}
+
+Monitor@ mons;       // in the X server's order
+Monitor@ selmon;
+Client@ locked;      // the only window that may have focus
+int sw; int sh;      // the whole X screen
+int bar_h;
+
+int tag_mask(Monitor@ m) { return (1 << try m.numtags) - 1; }
+int view_of(Monitor@ m) { return try m.tagset[m.seltags]; }
+bool visible(Client@ c) { return (try (c.tags & c.mon.tagset[c.mon.seltags])) != 0; }
+int full_w(Client@ c) { return try (c.w + 2 * c.bw); }
+int full_h(Client@ c) { return try (c.h + 2 * c.bw); }
+int layout_of(Monitor@ m) { return try m.lt[m.sellt]; }
+bool tiled(Monitor@ m) { return try layout_of(m) != (int)FLOATING; }
+
+// Focus either way a window can take it: the X input focus, or a
+// WM_TAKE_FOCUS message (some Wine games only want the second).
+bool focusable(Client@ c) {
+    return c != null && !(try c.widget) && (!(try c.neverfocus) || try c.takes_focus);
+}
+
+int lowest_tag(int bits) {
+    int pos = 0;
+    while (pos < MAX_TAGS - 1 && (bits & (1 << pos)) == 0) { pos++; }
+    return (bits & (1 << pos)) != 0 ? pos : 0;
+}
+
+int highest_tag(int bits) {
+    int pos = MAX_TAGS - 1;
+    while (pos > 0 && (bits & (1 << pos)) == 0) { pos--; }
+    return pos;
+}
+
+Client@ next_tiled(Client@ c) {
+    while (c != null && try (c.floating || !visible(c))) { c = try c.next; }
+    return c;
+}
+
+Client@ find_client(int win) {
+    for (Client@ c in Client) { if (try (c.win == win && c.managed)) { return c; } }
+    return null;
+}
+
+// Also the ones on their way in.
+Client@ find_any(int win) {
+    for (Client@ c in Client) { if (try c.win == win) { return c; } }
+    return null;
+}
+
+Monitor@ find_monitor(int num) {
+    for (Monitor@ m = mons; m != null; m = try m.next) { if (try m.num == num) { return m; } }
+    return null;
+}
+
+int min_i(int a, int b) { return a < b ? a : b; }
+int max_i(int a, int b) { return a > b ? a : b; }
+
+// The monitor most of a rectangle is on.
+Monitor@ monitor_at(int x, int y, int w, int h) {
+    Monitor@ best = selmon;
+    int area = 0;
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        int a = try (max_i(0, min_i(x + w, m.wx + m.ww) - max_i(x, m.wx)) * max_i(0, min_i(y + h, m.wy + m.wh) - max_i(y, m.wy)));
+        if (a > area) { area = a; best = m; }
+    }
+    return best;
+}
+
+Monitor@ neighbour(int dir) {
+    if (dir > 0) { return try selmon.next != null ? try selmon.next : mons; }
+    Monitor@ m = mons;
+    while (try m.next != null && try m.next != selmon) { m = try m.next; }
+    return m;
+}
+
+// --- the two lists every managed window is in ------------------------------
+
+void attach(Client@ c) { try c.next = c.mon.clients; try c.mon.clients = c; }
+void attach_stack(Client@ c) { try c.snext = c.mon.stack; try c.mon.stack = c; }
+
+void detach(Client@ c) {
+    Client@ after = try c.next;
+    if (try c.mon.clients == c) { try c.mon.clients = after; return; }
+    for (Client@ p = try c.mon.clients; p != null; p = try p.next) {
+        if (try p.next == c) { try p.next = after; return; }
+    }
+}
+
+void detach_stack(Client@ c) {
+    Client@ after = try c.snext;
+    if (try c.mon.stack == c) { try c.mon.stack = after; }
+    else {
+        for (Client@ p = try c.mon.stack; p != null; p = try p.snext) {
+            if (try p.snext == c) { try p.snext = after; break; }
+        }
+    }
+    if (try c.mon.sel == c) {
+        Client@ t = try c.mon.stack;
+        while (t != null && !(try visible(t))) { t = try t.snext; }
+        try c.mon.sel = t;
+    }
+}
+
+// Among the windows restored so far, by the place each had.
+void attach_restored(Client@ c, int tile, int stack) {
+    try c.restoretile = tile;
+    try c.restorestack = stack;
+    Client@ before = null;
+    Client@ p = try c.mon.clients;
+    while (p != null && !(try p.restoretile > tile)) { before = p; p = try p.next; }
+    try c.next = p;
+    if (before == null) { try c.mon.clients = c; } else { try before.next = c; }
+    before = null;
+    p = try c.mon.stack;
+    while (p != null && !(try p.restorestack > stack)) { before = p; p = try p.snext; }
+    try c.snext = p;
+    if (before == null) { try c.mon.stack = c; } else { try before.snext = c; }
+}
+
+// After something went wrong half way: drop what is dead from every list.
+void mend() {
+    if (locked != null && !alive(locked)) { locked = null; }
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        Client@ last = null;
+        Client@ keep[512]; int n = 0;
+        for (Client@ c = try m.clients; alive(c) && n < 512; c = try c.next) { try keep[n] = c; n++; }
+        for (Client@ c in Client) {      // the ones behind a break in the list
+            if (!(try c.managed) || try c.mon != m) { continue; }
+            bool listed = false;
+            for (int i = 0; i < n; i++) { if (try keep[i] == c) { listed = true; } }
+            if (!listed && n < 512) { try keep[n] = c; n++; }
+        }
+        try m.clients = null;
+        for (int i = n - 1; i >= 0; i--) { Client@ c = try keep[i]; try c.next = last; last = c; }
+        try m.clients = last;
+
+        Client@ order[512]; int k = 0;
+        for (Client@ c = try m.stack; alive(c) && k < 512; c = try c.snext) { try order[k] = c; k++; }
+        for (int i = 0; i < n; i++) {
+            bool listed = false;
+            for (int j = 0; j < k; j++) { if (try (order[j] == keep[i])) { listed = true; } }
+            if (!listed && k < 512) { try order[k] = try keep[i]; k++; }
+        }
+        last = null;
+        for (int i = k - 1; i >= 0; i--) { Client@ c = try order[i]; try c.snext = last; last = c; }
+        try m.stack = last;
+        if (!alive(try m.sel)) { try m.sel = null; }
+        if ((try view_of(m) & try tag_mask(m)) == 0) { try m.tagset[m.seltags] = 1; }
+    }
+    if (!alive(selmon)) { selmon = mons; }
+}

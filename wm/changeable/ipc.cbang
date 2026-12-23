@@ -1,0 +1,600 @@
+// The desktop's control socket: one JSON object on a line in, one out, per
+// connection. Used by the `dwm` command, Exocortex and scripts; the protocol
+// is described in doc/ipc.md and is the one dwm had here before.
+
+const int PEERS = 16;
+const long PEER_MS = 5000L;
+struct Peer { int conn; int got; bool answering; int size; int sent; long until; }
+Peer peers[16];
+byte peer_in[16][16400];
+byte peer_out[16][524288];
+int ipc_listener;
+long ipc_retry;
+byte chunk[16400];
+
+struct Prepared { bool used; int number; int mon; int view; int focused; }
+Prepared prepared[16];
+int prepared_next;
+
+byte rid[128];       // the request's id, as it was written
+
+void open_ipc() {
+    if (ipc_listener != 0 || try empty(ipc_path)) { return; }
+    if (ipc_retry > now) { try wake_in(ipc_retry - now); return; }
+    ipc_listener = local_listen(ipc_path) catch (e) {
+        ipc_listener = 0;
+        ipc_retry = now + 1000L;
+        try wake_in(1000L);
+        return;
+    }
+    try say("listening for the dwm command");
+}
+
+void close_peer(int k) {
+    net_close(try peers[k].conn) catch { }
+    Peer none;
+    try peers[k] = none;
+}
+
+void serve_ipc() {
+    try open_ipc();
+    if (ipc_listener == 0) { return; }
+    for (int tries = 0; tries < 64; tries++) {
+        int conn = try tcp_accept(ipc_listener);
+        if (conn == 0) { break; }
+        int k = 0;
+        while (k < PEERS && try peers[k].conn != 0) { k++; }
+        if (k == PEERS) {
+            reply_len = 0;
+            try r_raw("{\"id\":null,\"ok\":false,\"error\":\"too many concurrent IPC connections\",\"errorCode\":\"connection_capacity\"}\n");
+            int unused = tcp_send(conn, reply, reply_len) catch 0;
+            net_close(conn) catch { }
+            continue;
+        }
+        Peer p;
+        p.conn = conn;
+        p.until = now + PEER_MS;
+        try peers[k] = p;
+    }
+    for (int k = 0; k < PEERS; k++) {
+        if (try peers[k].conn == 0) { continue; }
+        serve_peer(k) catch (e) { print("ipc:", e); try close_peer(k); }
+    }
+}
+
+void serve_peer(int k) {
+    int conn = try peers[k].conn;
+    bool over = false;
+    while (!(try peers[k].answering)) {
+        int n = tcp_recv(conn, chunk) catch -1;
+        if (n == 0) { break; }
+        if (n < 0) { over = true; break; }
+        int got = try peers[k].got;
+        int stop = -1;
+        for (int i = 0; i < n && got < REQUEST_MAX; i++) {
+            byte ch = try chunk[i];
+            if (ch == '\n') { stop = got; break; }
+            try peer_in[k][got] = ch;
+            got++;
+        }
+        try peers[k].got = got;
+        if (stop >= 0) {
+            if (stop > 0 && try peer_in[k][stop - 1] == 13) { stop--; }
+            for (int i = 0; i < stop; i++) { try rq[i] = try peer_in[k][i]; }
+            rq_len = stop;
+            respond() catch (e) {
+                print("ipc request failed:", e);
+                try mend();
+                reply_len = 0;
+                try refuse("internal_error", "the window manager failed to do this");
+            }
+            try answer_peer(k);
+        } else if (got >= REQUEST_MAX) {
+            try put(rid, "null"); reply_len = 0;
+            try refuse("request_too_large", "IPC request exceeded 16384 bytes");
+            try answer_peer(k);
+        }
+    }
+    if (over) {
+        try put(rid, "null"); reply_len = 0;
+        try refuse("truncated_request", "IPC connection closed before newline");
+        try answer_peer(k);
+    }
+    if (!(try peers[k].answering)) {
+        long left = try peers[k].until - now;
+        if (left > 0L) { try wake_in(left); return; }
+        try put(rid, "null"); reply_len = 0;
+        try refuse("request_timeout", "IPC request timed out before newline");
+        try answer_peer(k);
+    }
+    int size = try peers[k].size;
+    int sent = try peers[k].sent;
+    int n = tcp_send(conn, peer_out[k], size - sent) catch -1;
+    if (n > 0 && n < size - sent) {
+        for (int i = n; i < size - sent; i++) { try peer_out[k][i - n] = try peer_out[k][i]; }
+        try peers[k].sent = sent + n;
+        try wake_in(1L);
+    }
+    if (n < 0 || n == size - sent || now > try peers[k].until) { try close_peer(k); }
+    else if (n == 0) { try wake_in(2L); }
+}
+
+void answer_peer(int k) {
+    for (int i = 0; i < reply_len; i++) { try peer_out[k][i] = try reply[i]; }
+    try peers[k].size = reply_len;
+    try peers[k].sent = 0;
+    try peers[k].answering = true;
+    try peers[k].until = now + PEER_MS;
+}
+
+void refuse(const byte[] code, const byte[] why) {
+    reply_len = 0;
+    try r_raw("{\"id\":"); try r_raw(rid); try r_raw(",\"ok\":false,\"error\":"); try r_text(why);
+    try r_raw(",\"errorCode\":"); try r_text(code); try r_raw("}\n");
+}
+void refuse_plain(const byte[] why) { try refuse("request_failed", why); }
+
+void ok_begin() { reply_len = 0; try r_raw("{\"id\":"); try r_raw(rid); try r_raw(",\"ok\":true,\"result\":"); }
+void ok_end() { try r_raw("}\n"); }
+
+// --- requests ----------------------------------------------------------------------
+
+void respond() {
+    byte trouble[128]; byte method[96];
+    reply_len = 0;
+    try put(rid, "null");
+    try j_check(trouble);
+    if (!(try empty(trouble))) { try refuse("invalid_json", trouble); return; }
+    if (try j_has("id") && jv_to - jv_from < len(rid)) {
+        int ch = try rq[jv_from];
+        if (ch == '"' || ch == '-' || ch == 'n' || (ch >= '0' && ch <= '9')) {
+            for (int i = jv_from; i < jv_to; i++) { try rid[i - jv_from] = try rq[i]; }
+            try rid[jv_to - jv_from] = 0;
+        }
+    }
+    if (!(try j_string("method", method))) { try refuse("missing_method", "missing or invalid method"); return; }
+    if (boot != RUNNING) { try refuse("starting", "the window manager is still starting"); return; }
+    if (try same(method, "hello")) {
+        try ok_begin();
+        try r_raw("{\"name\":\"cbwm\",\"version\":\"1.0\",\"capabilities\":[\"clients/list\",\"monitors/list\",\"tags/list\",\"tag/create\",\"tag/delete\",\"tag/view\",\"client/tag\",\"client/show\",\"client/focus\",\"session/prepare\",\"session/restore\",\"placement/prepare\",\"placement/status\",\"placement/cancel\"],\"socket\":");
+        try r_text(ipc_path); try r_raw("}"); try ok_end();
+    } else if (try same(method, "clients/list")) { try list_windows(); }
+    else if (try same(method, "monitors/list")) { try list_monitors(); }
+    else if (try same(method, "tags/list")) { try list_tags(); }
+    else if (try same(method, "tag/create")) { try ipc_create_tag(); }
+    else if (try same(method, "tag/delete")) { try ipc_delete_tag(); }
+    else if (try same(method, "tag/view")) { try ipc_view(); }
+    else if (try same(method, "client/tag")) { try ipc_tag_client(); }
+    else if (try same(method, "client/show") || try same(method, "client/focus")) {
+        Client@ c = try asked_client();
+        if (c == null) { try refuse("unknown_window", "missing or unknown target window"); return; }
+        bool focused = try same(method, "client/focus") || try j_flag_or("focus", true);
+        try show_client(c, focused, j_flag_or("raise", true));
+        try ok_begin(); try r_raw("{\"client\":"); try r_client(c); try r_raw("}"); try ok_end();
+    } else if (try same(method, "session/prepare")) { try ipc_prepare(); }
+    else if (try same(method, "session/restore")) { try ipc_restore(); }
+    else if (try same(method, "placement/prepare")) { try ipc_place(); }
+    else if (try same(method, "placement/status")) { try ipc_place_status(); }
+    else if (try same(method, "placement/cancel")) { try ipc_place_cancel(); }
+    else { try refuse("unknown_method", "unknown method"); }
+}
+
+Client@ asked_client() {
+    if (try j_number("win") || try j_number("window")) { return j_long != 0L ? try find_client((int)j_long) : null; }
+    return null;
+}
+
+Monitor@ asked_monitor() {
+    if (try j_int("monitor") || try j_int("mon")) { return try find_monitor((int)j_long); }
+    return selmon;
+}
+
+// "index" or "position"; -1 if there is none, -2 if it is no number.
+int asked_index() {
+    if (try j_int("index") || try j_int("position")) { return (int)j_long < 0 ? -2 : (int)j_long; }
+    return -1;
+}
+
+void r_client(Client@ c) {
+    Monitor@ m = try c.mon;
+    try r_raw("{\"win\":\"0x"); try r_hex((long)c.win & 0xFFFFFFFFL, 0); try r_raw("\",\"pid\":"); try r_int(c.pid);
+    try r_raw(",\"title\":"); try r_text(c.name);
+    try r_raw(",\"class\":"); try r_text_or_null(c.kind);
+    try r_raw(",\"instance\":"); try r_text_or_null(c.instance);
+    try r_raw(",\"monitor\":"); try r_int(m.num);
+    try r_raw(",\"tags\":"); try r_int(c.tags);
+    try r_raw(",\"selectedTags\":"); try r_int(view_of(m));
+    try r_raw(",\"visible\":"); try r_bool(visible(c));
+    try r_raw(",\"focused\":"); try r_bool(m == selmon && c == m.sel);
+    try r_raw(",\"floating\":"); try r_bool(c.floating);
+    try r_raw(",\"fullscreen\":"); try r_bool(c.fullscreen);
+    try r_raw(",\"geometry\":{\"x\":"); try r_int(c.x); try r_raw(",\"y\":"); try r_int(c.y);
+    try r_raw(",\"w\":"); try r_int(c.w); try r_raw(",\"h\":"); try r_int(c.h); try r_raw(",\"border\":"); try r_int(c.bw);
+    try r_raw("},\"aiToken\":"); try r_text_or_null(c.aitoken);
+    try r_raw(",\"aiLabel\":"); try r_text_or_null(c.ailabel);
+    try r_raw(",\"placementToken\":"); try r_text_or_null(c.ptoken);
+    try r_raw(",\"isWidget\":"); try r_bool(c.widget);
+    try r_raw(",\"neverFocus\":"); try r_bool(c.neverfocus);
+    try r_raw(",\"noFocusManage\":"); try r_bool(c.nofocusmanage);
+    try r_raw("}");
+}
+
+void list_windows() {
+    try ok_begin(); try r_raw("{\"clients\":[");
+    bool more = false;
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        for (Client@ c = try m.clients; c != null; c = try c.next) {
+            if (more) { try r_char(','); }
+            more = true;
+            try r_client(c);
+        }
+    }
+    try r_raw("]}"); try ok_end();
+}
+
+void r_area(const byte[] name, int x, int y, int w, int h) {
+    try r_raw(",\""); try r_raw(name); try r_raw("\":{\"x\":"); try r_int(x); try r_raw(",\"y\":"); try r_int(y);
+    try r_raw(",\"w\":"); try r_int(w); try r_raw(",\"h\":"); try r_int(h); try r_raw("}");
+}
+
+void list_monitors() {
+    try ok_begin(); try r_raw("{\"monitors\":[");
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        if (m != mons) { try r_char(','); }
+        try r_raw("{\"num\":"); try r_int(m.num); try r_raw(",\"focused\":"); try r_bool(m == selmon);
+        try r_raw(",\"numTags\":"); try r_int(m.numtags); try r_raw(",\"selectedTags\":"); try r_int(view_of(m));
+        try r_area("screen", m.mx, m.my, m.mw, m.mh);
+        try r_area("workarea", m.wx, m.wy, m.ww, m.wh);
+        try r_raw(",\"selectedClient\":");
+        if (try m.sel != null) { try r_raw("\"0x"); try r_hex((long)m.sel.win & 0xFFFFFFFFL, 0); try r_raw("\""); } else { try r_raw("null"); }
+        try r_raw("}");
+    }
+    try r_raw("]}"); try ok_end();
+}
+
+void r_tag(Monitor@ m, int pos) {
+    int bit = 1 << pos;
+    try r_raw("{\"monitor\":"); try r_int(m.num); try r_raw(",\"index\":"); try r_int(pos);
+    try r_raw(",\"id\":\"t-"); try r_hex(m.tags[pos].id, 16); try r_raw("\",\"bit\":"); try r_int(bit);
+    try r_raw(",\"name\":\""); try r_int(pos + 1);
+    try r_raw("\",\"selected\":"); try r_bool((view_of(m) & bit) != 0);
+    try r_raw(",\"occupied\":"); try r_int(occupants(m, pos));
+    try r_raw(",\"aiManaged\":"); try r_bool(m.tags[pos].ai);
+    try r_raw(",\"aiToken\":"); try r_text_or_null(m.tags[pos].aitoken);
+    try r_raw(",\"aiLabel\":"); try r_text_or_null(m.tags[pos].ailabel);
+    try r_raw(",\"placementManaged\":"); try r_bool(m.tags[pos].placed);
+    try r_raw(",\"placementPending\":"); try r_bool(m.tags[pos].pending);
+    try r_raw(",\"placementToken\":"); try r_text_or_null(m.tags[pos].ptoken);
+    try r_raw(",\"placementLabel\":"); try r_text_or_null(m.tags[pos].plabel);
+    try r_raw("}");
+}
+
+void list_tags() {
+    try ok_begin(); try r_raw("{\"tags\":[");
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        for (int i = 0; i < try m.numtags; i++) {
+            if (m != mons || i > 0) { try r_char(','); }
+            try r_tag(m, i);
+        }
+    }
+    try r_raw("]}"); try ok_end();
+}
+
+void ipc_create_tag() {
+    Monitor@ m = try asked_monitor();
+    byte side[16];
+    if (m == null) { try refuse_plain("no monitor available"); return; }
+    int n = try m.numtags;
+    if (n >= MAX_TAGS) { try refuse_plain("maximum tag count reached"); return; }
+    int pos = try asked_index();
+    if (pos == -2 || pos > n) { try refuse_plain("tag index out of range"); return; }
+    if (pos < 0) {
+        pos = try highest_tag(try view_of(m)) + 1;
+        if (try j_string("side", side) && try same(side, "left")) { pos--; }
+        pos = try min_i(pos, n);
+    }
+    bool show = try j_flag_or("select", true);
+    if (!(try insert_tag(m, pos))) { try refuse_plain("failed to create tag"); return; }
+    if (show) { try switch_monitor(m); try view(1 << pos); }
+    try arrange(m);
+    try ok_begin(); try r_raw("{\"action\":\"created\",\"tag\":"); try r_tag(m, pos);
+    try r_raw(",\"numTags\":"); try r_int(m.numtags); try r_raw(",\"selectedTags\":"); try r_int(view_of(m)); try r_raw("}"); try ok_end();
+}
+
+void ipc_delete_tag() {
+    Monitor@ m = try asked_monitor();
+    if (m == null) { try refuse_plain("no monitor available"); return; }
+    if (try m.numtags <= 1) { try refuse_plain("cannot delete the last tag"); return; }
+    int pos = try asked_index();
+    if (pos == -2 || pos >= try m.numtags) { try refuse_plain("tag index out of range"); return; }
+    if (pos < 0) { pos = try lowest_tag(try view_of(m)); }
+    int bit = 1 << pos;
+    bool seen = (try view_of(m) & bit) != 0;
+    if (try occupants(m, pos) > 0 && !(try j_flag_or("force", false))) { try refuse_plain("tag is not empty; pass force=true to delete it anyway"); return; }
+    bool show = try j_flag_or("select", true);
+    try remove_tag(m, pos);
+    if (show || seen) {
+        try switch_monitor(m);
+        try view(1 << (pos > 0 ? pos - 1 : 0));
+        try focus(null);
+    }
+    try arrange(m);
+    try ok_begin(); try r_raw("{\"action\":\"deleted\",\"monitor\":"); try r_int(m.num); try r_raw(",\"index\":"); try r_int(pos);
+    try r_raw(",\"bit\":"); try r_int(bit); try r_raw(",\"numTags\":"); try r_int(m.numtags);
+    try r_raw(",\"selectedTags\":"); try r_int(view_of(m)); try r_raw("}"); try ok_end();
+}
+
+// Apply "mode" to a set of workspaces: the new set, or -1 (already refused).
+int asked_mode(int before, int bit) {
+    byte mode[16];
+    try put(mode, "replace");
+    if (try j_has("mode") && !(try j_string("mode", mode))) { try refuse_plain("mode must be a string"); return -1; }
+    if (try same(mode, "replace")) { return bit; }
+    if (try same(mode, "add")) { return before | bit; }
+    if (try same(mode, "remove")) { return before & ~bit; }
+    if (try same(mode, "toggle")) { return before ^ bit; }
+    try refuse_plain("invalid mode; expected replace, add, remove, or toggle");
+    return -1;
+}
+
+void ipc_view() {
+    if (locked != null) { try refuse_plain("window lock is active"); return; }
+    Monitor@ m = try asked_monitor();
+    if (m == null) { try refuse_plain("unknown monitor"); return; }
+    int pos = try asked_index();
+    if (pos == -1) { try refuse_plain("missing tag index"); return; }
+    if (pos < 0 || pos >= try m.numtags) { try refuse_plain("tag index out of range"); return; }
+    int before = try view_of(m);
+    int to = try asked_mode(before, 1 << pos);
+    if (to < 0) { return; }
+    if (to == 0) { try refuse_plain("cannot hide the last selected tag"); return; }
+    bool switched = m != selmon;
+    try switch_monitor(m);
+    try view(to);
+    if (switched && to == before) { try focus(null); try arrange(m); }
+    try ok_begin(); try r_raw("{\"action\":\"viewed\",\"tag\":"); try r_tag(m, pos);
+    try r_raw(",\"selectedTags\":"); try r_int(view_of(m)); try r_raw("}"); try ok_end();
+}
+
+void ipc_tag_client() {
+    if (locked != null) { try refuse_plain("window lock is active"); return; }
+    Client@ c = try asked_client();
+    if (c == null) { try refuse_plain("missing or unknown target window"); return; }
+    Monitor@ m = try c.mon;
+    int pos = try asked_index();
+    if (pos == -1) { try refuse_plain("missing tag index"); return; }
+    if (pos < 0 || pos >= try m.numtags) { try refuse_plain("tag index out of range"); return; }
+    int to = try asked_mode(try (c.tags & tag_mask(m)), 1 << pos);
+    if (to < 0) { return; }
+    if (to == 0) { try refuse_plain("client must belong to at least one tag"); return; }
+    bool follow = try j_flag_or("follow", false);
+    try tag_client(c, to);
+    if (follow) {
+        try switch_monitor(m);
+        try view(c.tags & tag_mask(m));
+        if (try focusable(c)) { try focus(c); try restack(m); } else { try arrange(m); }
+    } else {
+        if (c == try m.sel && !(try visible(c))) {
+            if (m == selmon) { try focus(null); }
+            else {
+                Client@ next = try m.stack;
+                while (next != null && !(try visible(next) && try focusable(next))) { next = try next.snext; }
+                try m.sel = next;
+                session_dirty = true;
+            }
+        }
+        try arrange(m);
+    }
+    try ok_begin(); try r_raw("{\"action\":\"tagged\",\"client\":"); try r_client(c); try r_raw("}"); try ok_end();
+}
+
+void show_client(Client@ c, bool focused, bool raised) {
+    if (locked != null) { return; }
+    Monitor@ m = try c.mon;
+    try switch_monitor(m);
+    if (!(try visible(c))) { try view(c.tags & tag_mask(m)); }
+    if (focused && try focusable(c)) { try focus(c); try restack(m); }
+    else { try focus(null); try arrange(m); if (raised) { try raise(c.win); try ignore_crossings(); } }
+}
+
+void ipc_prepare() {
+    Client@ c = try asked_client();
+    if (c == null) { try refuse_plain("missing or unknown target window"); return; }
+    int k = 0;
+    int oldest = 0;
+    for (int i = 0; i < len(prepared); i++) {
+        if (!(try prepared[i].used)) { oldest = i; break; }
+        if (try (prepared[i].number < prepared[oldest].number)) { oldest = i; }
+    }
+    k = oldest;
+    prepared_next += 1;
+    try prepared[k].used = true;
+    try prepared[k].number = prepared_next;
+    try prepared[k].mon = selmon.num;
+    try prepared[k].view = view_of(selmon);
+    try prepared[k].focused = 0;
+    if (try selmon.sel != null) { try prepared[k].focused = selmon.sel.win; }
+    try show_client(c, j_flag_or("focus", true), j_flag_or("raise", true));
+    try ok_begin(); try r_raw("{\"restoreToken\":\"r"); try r_int(prepared_next); try r_raw("\",\"target\":"); try r_client(c); try r_raw("}"); try ok_end();
+}
+
+void ipc_restore() {
+    byte token[64];
+    if (!(try j_string("restoreToken", token)) && !(try j_string("token", token))) { try refuse_plain("missing restoreToken"); return; }
+    int k = -1;
+    for (int i = 0; i < len(prepared); i++) {
+        if (!(try prepared[i].used)) { continue; }
+        byte name[16];
+        try put(name, "r"); try cat_int(name, prepared[i].number);
+        if (try same(name, token)) { k = i; }
+    }
+    if (k < 0) { try refuse_plain("unknown restoreToken"); return; }
+    Monitor@ m = try find_monitor(try prepared[k].mon);
+    if (m != null && locked == null) {
+        try switch_monitor(m);
+        int to = try (prepared[k].view & tag_mask(m));
+        if (to != 0) { try view(to); }
+    }
+    Client@ c = try find_client(try prepared[k].focused);
+    if (c != null && try visible(c)) { try focus(c); } else { try focus(null); }
+    try arrange(selmon);
+    try prepared[k].used = false;
+    try ok_begin(); try r_raw("{\"restored\":true}"); try ok_end();
+}
+
+// --- placements ----------------------------------------------------------------------
+
+void r_place(int i) {
+    Monitor@ m = try find_monitor(try places[i].mon);
+    int pos = m == null ? -1 : try tag_with(m, try places[i].tag);
+    try r_raw("{\"placementToken\":"); try r_text(places[i].token);
+    try r_raw(",\"state\":");
+    switch (try places[i].state) {
+        case PLACE_PENDING: try r_text("pending");
+        case PLACE_FULFILLED: try r_text("fulfilled");
+        case PLACE_CANCELED: try r_text("canceled");
+        case PLACE_EXPIRED: try r_text("expired");
+        default: try r_text("failed");
+    }
+    try r_raw(",\"lifecycle\":"); try r_text(places[i].tidy ? "delete-empty-pristine" : "keep");
+    try r_raw(",\"label\":"); try r_text(places[i].label);
+    try r_raw(",\"monitor\":"); try r_int(places[i].mon);
+    try r_raw(",\"tagId\":\"t-"); try r_hex(places[i].tag, 16);
+    try r_raw("\",\"ownsTag\":"); try r_bool(places[i].owns_tag);
+    try r_raw(",\"follow\":"); try r_bool(places[i].follow);
+    try r_raw(",\"matched\":"); try r_int(places[i].matched);
+    try r_raw(",\"expiresInMs\":"); try r_long(places[i].expires > now ? places[i].expires - now : 0L);
+    try r_raw(",\"error\":"); try r_text_or_null(places[i].trouble);
+    try r_raw(",\"tag\":"); if (pos >= 0) { try r_tag(m, pos); } else { try r_raw("null"); }
+    try r_raw(",\"windows\":[");
+    bool more = false;
+    for (Monitor@ o = mons; o != null; o = try o.next) {
+        for (Client@ c = try o.clients; c != null; c = try c.next) {
+            if (!(try same(c.ptoken, places[i].token))) { continue; }
+            if (more) { try r_char(','); }
+            more = true;
+            try r_raw("\"0x"); try r_hex((long)c.win & 0xFFFFFFFFL, 0); try r_raw("\"");
+        }
+    }
+    try r_raw("]}");
+}
+
+void ipc_place() {
+    byte life[48]; byte name[128];
+    try put(life, "keep");
+    try put(name, "background placement");
+    if (locked != null) { try refuse("window_lock_active", "window lock is active"); return; }
+    try expire_places();
+    if (try j_has("create") && !(try j_bool("create"))) { try refuse("invalid_create", "create must be a boolean"); return; }
+    bool create = try j_flag_or("create", false);
+    if (try j_has("follow") && !(try j_bool("follow"))) { try refuse("invalid_follow", "follow must be a boolean"); return; }
+    bool follow = try j_flag_or("follow", false);
+    if (try j_has("monitor") && !(try j_int("monitor"))) { try refuse("invalid_monitor", "monitor must be an integer"); return; }
+    Monitor@ m = try asked_monitor();
+    if (m == null) { try refuse("unknown_monitor", "unknown monitor"); return; }
+    if (try j_has("lifecycle") && !(try j_string("lifecycle", life))) { try refuse("invalid_lifecycle", "lifecycle must be a string"); return; }
+    bool tidy = try same(life, "delete-empty-pristine");
+    if (!tidy && !(try same(life, "keep"))) { try refuse("invalid_lifecycle", "lifecycle must be keep or delete-empty-pristine"); return; }
+    if (try j_has("label") && !(try j_string("label", name))) { try refuse("invalid_label", "label must be a string shorter than 128 bytes"); return; }
+    int timeout = 10000;
+    if (try j_has("timeoutMs")) {
+        if (!(try j_int("timeoutMs"))) { try refuse("invalid_timeout", "timeoutMs must be an integer"); return; }
+        timeout = (int)j_long;
+        if (timeout < 100 || timeout > 600000) { try refuse("invalid_timeout", "timeoutMs must be between 100 and 600000"); return; }
+    }
+    byte id_text[64];
+    bool by_id = try j_has("tagId");
+    long id = 0L;
+    if (by_id) {
+        bool good = try j_string("tagId", id_text);
+        if (good && try starts(id_text, "t-")) { for (int i = 2; i < 64; i++) { try id_text[i - 2] = try id_text[i]; } }
+        int digits = 0;
+        while (good && try id_text[digits] != 0) {
+            int d = try hex_value(try id_text[digits]);
+            if (d < 0 || digits >= 16) { good = false; break; }
+            id = (id << 4) | (long)d;
+            digits++;
+        }
+        if (!good || digits == 0 || id == 0L) { try refuse("invalid_tag_id", "tagId must be a t-prefixed hexadecimal workspace ID"); return; }
+        if (create) { try refuse("invalid_destination", "tagId cannot be combined with create=true"); return; }
+        if (try j_has("index") || try j_has("workspaceIndex") || try j_has("newIndex")) { try refuse("invalid_destination", "tagId cannot be combined with an index"); return; }
+    }
+    int pos = -1;
+    if (by_id) {
+        pos = try tag_with(m, id);
+        if (pos < 0) { try refuse("unknown_tag", "destination workspace does not exist on that monitor"); return; }
+    } else {
+        if (!(try j_int("index") || try j_int(create ? "newIndex" : "workspaceIndex"))) {
+            if (create) { try refuse("missing_index", "new workspace placement requires index"); }
+            else { try refuse("missing_index", "existing workspace placement requires index or tagId"); }
+            return;
+        }
+        pos = (int)j_long;
+        int n = try m.numtags;
+        if (pos < 0 || pos > n || (pos == n && !create)) {
+            if (create) { try refuse("tag_index_out_of_range", "new workspace index is out of range"); }
+            else { try refuse("tag_index_out_of_range", "destination workspace index is out of range"); }
+            return;
+        }
+        if (create && n >= MAX_TAGS) { try refuse("maximum_tag_count", "maximum tag count reached"); return; }
+    }
+    if (!create && tidy && try (occupants(m, pos) > 0 || m.tags[pos].ai || m.tags[pos].placed)) {
+        try refuse("lifecycle_conflict", "delete-empty-pristine requires an empty, unowned destination workspace");
+        return;
+    }
+    int k = try new_place();
+    if (k < 0) { try refuse("placement_capacity", "no placement reservation slots are available"); return; }
+    if (create && !(try insert_tag(m, pos))) {
+        try places[k].used = false;
+        try refuse("tag_create_failed", "failed to create destination workspace");
+        return;
+    }
+    byte token[40];
+    try put(token, "p-");
+    try cat_hex(token, random_long(), 16);
+    try cat_hex(token, random_long(), 16);
+    try put(places[k].token, token);
+    try put(places[k].label, name);
+    try places[k].mon = m.num;
+    try places[k].tag = m.tags[pos].id;
+    try places[k].owns_tag = create;
+    try places[k].follow = follow;
+    try places[k].tidy = tidy;
+    try places[k].state = PLACE_PENDING;
+    try places[k].expires = now + (long)timeout;
+    try places[k].changed = now;
+    try wake_in((long)timeout);
+    if (tidy) {
+        try m.tags[pos].placed = true;
+        try m.tags[pos].pending = true;
+        try put(m.tags[pos].ptoken, token);
+        try put(m.tags[pos].plabel, name);
+    }
+    if (create) { try arrange(m); }
+    state_changed = true;
+    try ok_begin(); try r_place(k); try ok_end();
+}
+
+// The placement a request names, or -1 (already refused).
+int asked_place() {
+    byte token[64];
+    if (!(try j_string("placementToken", token)) && !(try j_string("token", token))) { try refuse("missing_placement_token", "missing placementToken"); return -1; }
+    int i = try find_place(token);
+    if (i < 0) { try refuse("unknown_placement_token", "unknown placementToken"); }
+    return i;
+}
+
+void ipc_place_status() {
+    try expire_places();
+    int i = try asked_place();
+    if (i < 0) { return; }
+    try ok_begin(); try r_place(i); try ok_end();
+}
+
+void ipc_place_cancel() {
+    int i = try asked_place();
+    if (i < 0) { return; }
+    bool gone = false;
+    if (try (places[i].state == PLACE_PENDING || places[i].state == PLACE_FULFILLED)) { gone = try finish_place(i, PLACE_CANCELED, "placement canceled"); }
+    try ok_begin(); try r_raw("{\"canceled\":true,\"workspaceDeleted\":"); try r_bool(gone); try r_raw(",\"placement\":"); try r_place(i); try r_raw("}"); try ok_end();
+}

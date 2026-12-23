@@ -1,0 +1,495 @@
+// The session: a file for each window that asked to be brought back
+// (_DWM_SAVE_ARGV, set by `dwm-save`), under
+//   RUNTIME/<monitor's place>/<workspace>/<program>-<pid>.save
+// and what this program tells its successor when it is replaced.
+
+bool session_dirty;             // write what changed, soon
+long session_due;
+const long SAVE_MS = 100L;
+
+struct Restore {
+    bool used;
+    int win; int pid; int id;   // whichever is known
+    int mon; int tags; int tile; int stack;
+    bool floating; bool fullscreen;
+    int x; int y; int w; int h;
+    int column;
+}
+Restore restores[256];
+int starting;                   // programs asked for whose pid is not known yet
+bool session_told;
+
+void monitor_dir(byte[] path, Monitor@ m) {
+    try put(path, runtime_dir); try cat(path, "/");
+    try cat_int(path, m.mx); try cat(path, "x"); try cat_int(path, m.my); try cat(path, "+");
+    try cat_int(path, m.mw); try cat(path, "+"); try cat_int(path, m.mh);
+}
+
+void tag_dir(byte[] path, Monitor@ m, int pos) { try monitor_dir(path, m); try cat(path, "/"); try cat_int(path, pos + 1); }
+
+void make_tag_dir(Monitor@ m, int pos) {
+    if (!persist) { return; }
+    byte path[1200];
+    try monitor_dir(path, m);
+    try file_op('m', path);
+    try tag_dir(path, m, pos);
+    try file_op('m', path);
+}
+
+void make_tag_dirs(Monitor@ m) { for (int i = 0; i < try m.numtags; i++) { try make_tag_dir(m, i); } }
+
+// The program's name without its directory, then its pid.
+void save_path(byte[] path, Client@ c) {
+    Monitor@ m = try find_monitor(try c.savemon);
+    if (m == null) { m = try c.mon; }
+    try tag_dir(path, m, c.savetag);
+    try cat(path, "/");
+    int from = 0; int to = 0;
+    while (to < 4096 && try (c.saveargv[to] != 0 && c.saveargv[to] != ' ')) {
+        if (try c.saveargv[to] == '/') { from = to + 1; }
+        to++;
+    }
+    for (int i = from; i < to; i++) { try cat_char(path, c.saveargv[i]); }
+    try cat(path, "-"); try cat_int(path, c.savepid); try cat(path, ".save");
+}
+
+bool saved(Client@ c) { return persist && !(try empty(c.saveargv)); }
+
+void start_saving(Client@ c) {
+    if (!(try saved(c))) { return; }
+    try c.savetag = lowest_tag(c.tags);
+    try c.savepid = c.pid;
+    try c.savemon = c.mon.num;
+    try make_tag_dir(c.mon, c.savetag);
+    try c.savehash = 0L;
+    session_dirty = true;
+}
+
+void forget_saved(Client@ c) {
+    if (!(try saved(c)) || try c.savemon < 0 || quitting) { return; }
+    byte path[2048];
+    try save_path(path, c);
+    try file_op('u', path);
+    try c.savemon = -1;
+}
+
+void save(Client@ c) { session_dirty = true; }
+
+void save_now(Client@ c) {
+    if (!(try saved(c))) { return; }
+    int pos = try lowest_tag(try c.tags);
+    if (try (c.savetag != pos || c.savemon != c.mon.num)) {
+        try forget_saved(c);
+        try c.savetag = pos;
+        try c.savemon = c.mon.num;
+        try make_tag_dir(c.mon, pos);
+        try c.savehash = 0L;
+    }
+    int tile = 0; int stack = 0;
+    for (Client@ t = try c.mon.clients; t != null && t != c; t = try t.next) { tile++; }
+    for (Client@ t = try c.mon.stack; t != null && t != c; t = try t.snext) { stack++; }
+    doc_len = 0;
+    try d_text(c.saveargv); try d_char('\n');
+    try d_line("tile_pos", tile);
+    try d_line("stack_pos", stack);
+    try d_line("tags", c.tags);
+    try d_line("isfloating", c.floating ? 1 : 0);
+    try d_line("isfullscreen", c.fullscreen ? 1 : 0);
+    try d_line("x", c.x); try d_line("y", c.y); try d_line("w", c.w); try d_line("h", c.h);
+    try d_line("focused", c == c.mon.sel ? 1 : 0);
+    try d_line("mon", c.mon.num);
+    long hash = 7L;
+    for (int i = 0; i < doc_len; i++) { hash = hash * 1000003L + (long)try doc[i]; }
+    if (hash == try c.savehash) { return; }
+    try c.savehash = hash;
+    byte path[2048];
+    try save_path(path, c);
+    try s_begin('w'); try s_text(path); try s_doc(); try s_end();
+}
+
+void save_all() {
+    session_dirty = false;
+    session_due = 0L;
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        for (Client@ c = try m.clients; c != null; c = try c.next) { try save_now(c); }
+    }
+}
+
+// Files move with their workspaces.
+void retag_files(Monitor@ m) {
+    for (Client@ c = try m.clients; c != null; c = try c.next) {
+        try c.savetag = lowest_tag(c.tags);
+        try c.savehash = 0L;
+    }
+    session_dirty = true;
+}
+
+void rename_tag_dir(Monitor@ m, int from, int to) {
+    byte a[1200]; byte b[1200];
+    try tag_dir(a, m, from);
+    try tag_dir(b, m, to);
+    try rename_file(a, b);
+}
+
+void files_tag_inserted(Monitor@ m, int pos) {
+    if (!persist) { return; }
+    for (int i = try m.numtags - 2; i >= pos; i--) { try rename_tag_dir(m, i, i + 1); }
+    try make_tag_dir(m, pos);
+    try retag_files(m);
+}
+
+void files_tag_removed(Monitor@ m, int pos) {
+    if (!persist) { return; }
+    byte path[1200];
+    try tag_dir(path, m, pos);
+    try file_op('d', path);
+    for (int i = pos; i < try m.numtags; i++) { try rename_tag_dir(m, i + 1, i); }
+    try retag_files(m);
+}
+
+void files_tags_swapped(Monitor@ m, int a, int b) {
+    if (!persist) { return; }
+    byte from[1200]; byte to[1200]; byte aside[1200];
+    try tag_dir(from, m, a);
+    try tag_dir(to, m, b);
+    try monitor_dir(aside, m); try cat(aside, "/_swap_tmp");
+    try rename_file(from, aside);
+    try rename_file(to, from);
+    try rename_file(aside, to);
+    try retag_files(m);
+}
+
+// Forget the saved windows whose programs are gone.
+void prune_session() {
+    if (!persist) { return; }
+    byte path[1200];
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        for (int i = 0; i < try m.numtags; i++) { try tag_dir(path, m, i); try file_op('p', path); }
+    }
+}
+
+// --- bringing it back ------------------------------------------------------------
+
+void set_numtags(Monitor@ m, int n) {
+    n = try max_i(1, try min_i(n, MAX_TAGS));
+    for (int i = try m.numtags; i < n; i++) {
+        Tag fresh;
+        try m.tags[i] = fresh;
+        try m.numtags = i + 1;
+        try m.tags[i].id = new_tag_id();
+    }
+}
+
+int free_restore() {
+    for (int i = 0; i < len(restores); i++) { if (!(try restores[i].used)) { return i; } }
+    return -1;
+}
+
+bool program_here(int pid) {
+    for (Client@ c in Client) { if (try c.pid == pid) { return true; } }
+    return false;
+}
+
+// Every workspace directory and every saved window. The first pass makes the
+// workspaces; the second starts the programs, unless their windows are here.
+void told_session() {
+    int from = sin_at;
+    byte path[1024]; byte place[64]; byte here[64];
+    for (int pass = 0; pass < 2; pass++) {
+        sin_at = from;
+        if (pass == 1) {
+            if (session_told || boot == RUNNING) { return; }     // only the workspaces of a new monitor
+            session_told = true;
+            try load_state();
+            if (handed_over) { return; }
+        }
+        while (sin_at < sin_stop) {
+            try f_text(path);
+            int size = try f_int();
+            int data = sin_at;
+            sin_at += size;
+            page_len = copy(page, path); page_at = 0;
+            try read_until(place, '/');
+            page_at++;
+            int tag = try next_int(0);
+            if (tag <= 0 || tag > MAX_TAGS) { continue; }
+            Monitor@ home = null;
+            for (Monitor@ m = mons; m != null; m = try m.next) {
+                byte dir[1200];
+                try monitor_dir(dir, m);
+                try fill(here, 0);
+                int skip = try text_len(runtime_dir) + 1;
+                for (int i = 0; try dir[skip + i] != 0; i++) { try here[i] = try dir[skip + i]; }
+                if (try same(here, place)) { home = m; }
+            }
+            if (pass == 0) {
+                if (home != null && try home.numtags < tag) { try set_numtags(home, tag); }
+                continue;
+            }
+            if (size == 0) { continue; }
+            try restore_window(home != null ? home : selmon, tag - 1, path, data, size);
+        }
+    }
+}
+
+void restore_window(Monitor@ m, int pos, const byte[] path, int data, int size) {
+    if (try m.numtags <= pos) { return; }
+    byte command[4096]; byte name[32];
+    page_len = try min_i(size, len(page)); page_at = 0;
+    for (int i = 0; i < page_len; i++) { try page[i] = try sin[data + i]; }
+    try read_until(command, '\n');
+    try next_line();
+    int r = try free_restore();
+    if (r < 0 || try empty(command)) { return; }
+    Restore none;
+    try restores[r] = none;
+    try restores[r].tags = 1 << pos;
+    while (page_at < page_len) {
+        try read_until(name, '=');
+        page_at++;
+        int v = try next_int(0);
+        if (try same(name, "tile_pos")) { try restores[r].tile = v; }
+        if (try same(name, "stack_pos")) { try restores[r].stack = v; }
+        if (try same(name, "tags")) { try restores[r].tags = v & tag_mask(m); }
+        if (try same(name, "isfloating")) { try restores[r].floating = v != 0; }
+        if (try same(name, "isfullscreen")) { try restores[r].fullscreen = v != 0; }
+        if (try same(name, "x")) { try restores[r].x = v; }
+        if (try same(name, "y")) { try restores[r].y = v; }
+        if (try same(name, "w")) { try restores[r].w = v; }
+        if (try same(name, "h")) { try restores[r].h = v; }
+        try next_line();
+    }
+    try restores[r].mon = m.num;
+    byte file[2048];
+    try put(file, runtime_dir); try cat(file, "/"); try cat(file, path);
+    try file_op('u', file);
+    // <program>-<pid>.save: after a crash of X alone the program can still be there
+    int dash = -1;
+    for (int i = 0; i < try text_len(path); i++) { if (try path[i] == '-') { dash = i; } }
+    page_len = copy(page, path); page_at = dash + 1;
+    int pid = try next_int(0);
+    try restores[r].used = true;
+    if (try program_here(pid)) { try restores[r].pid = pid; return; }
+    try restores[r].id = r + 1;
+    starting += 1;
+    try run_command(r + 1, "", command);
+}
+
+void told_started() {
+    int r = try f_int() - 1;
+    int pid = try f_int();
+    starting -= 1;
+    if (pid > 0) { try restores[r].pid = pid; } else { try restores[r].used = false; }
+}
+
+// The place kept for a window: its own, or its program's (or an ancestor's).
+int restore_for(Client@ c) {
+    for (int i = 0; i < len(restores); i++) { if (try (restores[i].used && restores[i].win == c.win)) { return i; } }
+    if (!(try empty(c.handover))) {
+        int r = try free_restore();
+        if (r < 0) { return -1; }
+        try page_len = copy(page, c.handover); page_at = 0;
+        try fill(c.handover, 0);
+        try read_place(r);
+        return r;
+    }
+    for (int k = 0; k < try c.npids; k++) {
+        int pid = try c.pids[k];
+        for (int i = 0; i < len(restores); i++) { if (try (restores[i].used && restores[i].win == 0 && restores[i].pid == pid)) { return i; } }
+    }
+    return -1;
+}
+
+// --- handing over to a successor ----------------------------------------------
+//
+// Lines of text. "m" and "a" lines, and the place of a window, are as dwm's
+// restart.c writes and reads them, so either can take over from the other.
+
+bool state_changed;
+long state_due;
+const long STATE_MS = 250L;
+
+void read_place(int r) {
+    Restore none;
+    try restores[r] = none;
+    try restores[r].mon = next_int(0);
+    try restores[r].tags = next_int(1);
+    try restores[r].tile = next_int(0);
+    try restores[r].stack = next_int(0);
+    try restores[r].floating = next_int(0) != 0;
+    try restores[r].fullscreen = next_int(0) != 0;
+    try restores[r].x = next_int(0);
+    try restores[r].y = next_int(0);
+    try restores[r].w = next_int(100);
+    try restores[r].h = next_int(100);
+    try restores[r].column = next_int(0);
+    try restores[r].used = true;
+}
+
+void write_place(Client@ c) {
+    int tile = 0; int stack = 0;
+    for (Client@ t = try c.mon.clients; t != null && t != c; t = try t.next) { tile++; }
+    for (Client@ t = try c.mon.stack; t != null && t != c; t = try t.snext) { stack++; }
+    bool f = try c.fullscreen;
+    try d_int(c.mon.num); try d_field(c.tags); try d_field(tile); try d_field(stack);
+    try d_field((f ? c.oldstate : c.floating) ? 1 : 0); try d_field(f ? 1 : 0);
+    try d_field(f ? c.oldx : c.x); try d_field(f ? c.oldy : c.y);
+    try d_field(f ? c.oldw : c.w); try d_field(f ? c.oldh : c.h);
+    try d_field(c.column);
+}
+
+const int SEP = 31;
+
+void write_state() {
+    doc_len = 0;
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        int ai = 0;
+        for (int i = 0; i < try m.numtags; i++) { if (try m.tags[i].ai) { ai |= 1 << i; } }
+        try d_char('m'); try d_field(m.num); try d_field(m.numtags); try d_field(m.tagset[0]); try d_field(m.tagset[1]);
+        try d_field(m.seltags); try d_field(m.lt[0]); try d_field(m.lt[1]); try d_field(m.sellt); try d_field(ai);
+        try d_field(m == selmon ? 1 : 0); try d_char('\n');
+        try d_char('b'); try d_field(m.num); try d_field(m.showbar ? 1 : 0); try d_field((int)(m.mfact * 1000.0 + 0.5)); try d_field(m.nmaster); try d_char('\n');
+        for (int i = 0; i < try m.numtags; i++) {
+            if (try m.tags[i].ai) {
+                try d_char('a'); try d_field(m.num); try d_field(i); try d_char(' ');
+                try d_text(m.tags[i].aitoken); try d_char(SEP); try d_text(m.tags[i].ailabel); try d_char('\n');
+            }
+            try d_char('t'); try d_field(m.num); try d_field(i); try d_char(' '); try d_long(m.tags[i].id);
+            try d_field(m.tags[i].placed ? 1 : 0); try d_field(m.tags[i].pending ? 1 : 0); try d_char(' ');
+            try d_text(m.tags[i].ptoken); try d_char(SEP); try d_text(m.tags[i].plabel); try d_char('\n');
+        }
+    }
+    for (Client@ c in Client) {
+        if (!(try c.managed)) { continue; }
+        try d_char('w'); try d_field(c.win); try d_char(' '); try write_place(c); try d_char('\n');
+    }
+    if (alive(locked)) { try d_char('k'); try d_field(locked.win); try d_char('\n'); }
+    for (int i = 0; i < PLACES; i++) {
+        if (!(try places[i].used)) { continue; }
+        try d_char('r');
+        try d_field(places[i].mon); try d_char(' '); try d_long(places[i].tag);
+        try d_field(places[i].owns_tag ? 1 : 0); try d_field(places[i].follow ? 1 : 0); try d_field(places[i].tidy ? 1 : 0);
+        try d_field(places[i].matched); try d_field((int)places[i].state);
+        try d_field(places[i].expires > 0L ? (int)(places[i].expires - now) : 0); try d_char(' ');
+        try d_text(places[i].token); try d_char(SEP); try d_text(places[i].label); try d_char(SEP); try d_text(places[i].trouble); try d_char('\n');
+    }
+}
+
+void keep_state() {
+    state_changed = false;
+    state_due = 0L;
+    try write_state();
+    try s_begin('S'); try s_doc(); try s_end();
+}
+
+int locked_win;        // the window that was locked, until it is back
+
+void load_state() {
+    page_len = try min_i(old_state_len, len(page)); page_at = 0;
+    for (int i = 0; i < page_len; i++) { try page[i] = try old_state[i]; }
+    int slot = 0;
+    while (page_at < page_len) {
+        int letter = try peek();
+        page_at++;
+        if (letter == 'm') {
+            Monitor@ m = try find_monitor(try next_int(-1));
+            int n = try next_int(1);
+            if (m != null && n > 0 && n <= MAX_TAGS) {
+                try set_numtags(m, n);
+                try m.numtags = n;
+                int mask = try tag_mask(m);
+                int a = try next_int(1) & mask; int b = try next_int(1) & mask;
+                try m.tagset[0] = a != 0 ? a : 1;
+                try m.tagset[1] = b != 0 ? b : 1;
+                try m.seltags = next_int(0) & 1;
+                for (int i = 0; i < 2; i++) { int l = try next_int(0); if (l >= 0 && l < LAYOUTS) { try m.lt[i] = l; } }
+                try m.sellt = next_int(0) & 1;
+                int ai = try next_int(0);
+                if (try next_int(0) != 0) { selmon = m; }
+            }
+        } else if (letter == 'b') {
+            Monitor@ m = try find_monitor(try next_int(-1));
+            if (m != null) {
+                try m.showbar = next_int(1) != 0;
+                try m.mfact = (float)next_int(550) / 1000.0;
+                try m.nmaster = next_int(1);
+                try place_bar(m);
+            }
+        } else if (letter == 'a' || letter == 't') {
+            Monitor@ m = try find_monitor(try next_int(-1));
+            int pos = try next_int(-1);
+            if (m != null && pos >= 0 && pos < try m.numtags) {
+                if (letter == 'a') {
+                    page_at++;
+                    try m.tags[pos].ai = true;
+                    try read_until(m.tags[pos].aitoken, SEP); page_at++;
+                    try read_until(m.tags[pos].ailabel, '\n');
+                } else {
+                    if (try read_number()) { try m.tags[pos].id = number; }
+                    try m.tags[pos].placed = next_int(0) != 0;
+                    try m.tags[pos].pending = next_int(0) != 0;
+                    page_at++;
+                    try read_until(m.tags[pos].ptoken, SEP); page_at++;
+                    try read_until(m.tags[pos].plabel, '\n');
+                }
+            }
+        } else if (letter == 'w') {
+            int win = try next_int(0);
+            if (slot < len(restores)) {
+                try read_place(slot);
+                try restores[slot].win = win;
+                slot++;
+            }
+        } else if (letter == 'k') {
+            locked_win = try next_int(0);
+        } else if (letter == 'r') {
+            int i = try new_place();
+            if (i >= 0) {
+                try places[i].mon = next_int(0);
+                if (try read_number()) { try places[i].tag = number; }
+                try places[i].owns_tag = next_int(0) != 0;
+                try places[i].follow = next_int(0) != 0;
+                try places[i].tidy = next_int(0) != 0;
+                try places[i].matched = next_int(0);
+                try places[i].state = place_state(next_int(4));
+                int left = try next_int(0);
+                try places[i].expires = left != 0 ? now + (long)left : 0L;
+                try places[i].changed = now;
+                page_at++;
+                try read_until(places[i].token, SEP); page_at++;
+                try read_until(places[i].label, SEP); page_at++;
+                try read_until(places[i].trouble, '\n');
+            }
+        }
+        try next_line();
+    }
+}
+
+PlaceState place_state(int v) {
+    switch (v) {
+        case 0: return PLACE_PENDING;
+        case 1: return PLACE_FULFILLED;
+        case 2: return PLACE_CANCELED;
+        case 3: return PLACE_EXPIRED;
+        default: return PLACE_FAILED;
+    }
+}
+
+// Letting the windows in one by one shuffled the focus order: put it back.
+void sort_stacks() {
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        Client@ order[512]; int n = 0;
+        for (Client@ c = try m.stack; c != null && n < 512; c = try c.snext) {
+            int at = n;
+            while (at > 0 && try (order[at - 1].restorestack > c.restorestack)) { try order[at] = try order[at - 1]; at--; }
+            try order[at] = c;
+            n++;
+        }
+        Client@ last = null;
+        for (int i = n - 1; i >= 0; i--) { Client@ c = try order[i]; try c.snext = last; last = c; }
+        try m.stack = last;
+        Client@ sel = last;
+        while (sel != null && !(try visible(sel) && try focusable(sel))) { sel = try sel.snext; }
+        try m.sel = sel;
+    }
+}

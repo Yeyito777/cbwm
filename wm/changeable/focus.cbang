@@ -1,0 +1,91 @@
+// Which window has the keyboard.
+
+int border_color(Client@ c, bool focused) { return c == locked ? LILAC : focused ? BLUE : NAVY; }
+
+void grab_buttons(Client@ c, bool focused) {
+    int win = try c.win;
+    try ungrab_buttons(win);
+    if (!focused) { try grab_button(win, 0, 0x8000, 0); }    // any click comes here first
+    for (int i = 0; i < nbinds; i++) {
+        if (try binds[i].place != ON_WINDOW) { continue; }
+        int code = try binds[i].code;
+        int mods = try binds[i].mods;
+        try grab_button(win, code, mods, 1);
+        try grab_button(win, code, mods | LOCK_MASK, 1);
+        if (numlock != 0) {
+            try grab_button(win, code, mods | numlock, 1);
+            try grab_button(win, code, mods | numlock | LOCK_MASK, 1);
+        }
+    }
+}
+
+void no_focus() {
+    try input_focus(root);
+    try delete_property(root, A_NET_ACTIVE);
+}
+
+void unfocus(Client@ c, bool drop) {
+    if (c == null) { return; }
+    try grab_buttons(c, false);
+    try set_border(c, border_color(c, false));
+    if (drop) { try no_focus(); }
+}
+
+void give_focus(Client@ c) {
+    if (!(try focusable(c))) { return; }
+    if (!(try c.neverfocus)) { try input_focus(c.win); }
+    try set_one(root, A_NET_ACTIVE, A_WINDOW, c.win);
+    if (try c.takes_focus) { try send_protocol(c.win, A_WM_TAKE_FOCUS); }
+}
+
+// Focus `c`, or whatever was focused last among what is in view.
+void focus(Client@ c) {
+    if (locked != null) {
+        if (!alive(locked) || !(try visible(locked))) { locked = null; keys_dirty = true; }
+        else { c = locked; }
+    }
+    if (c != null && !(try focusable(c))) { c = null; }
+    if (c == null || !(try visible(c))) {
+        c = try selmon.stack;
+        while (c != null && !(try visible(c) && try focusable(c))) { c = try c.snext; }
+    }
+    if (try selmon.sel != null && try selmon.sel != c) { try unfocus(selmon.sel, false); }
+    if (c != null) {
+        if (try c.mon != selmon) { try draw_bar(selmon); selmon = try c.mon; }
+        if (try c.urgent) { try set_urgent(c, false); }
+        try detach_stack(c);
+        try attach_stack(c);
+        try grab_buttons(c, true);
+        try set_border(c, border_color(c, true));
+        try give_focus(c);
+    } else {
+        try no_focus();
+    }
+    try selmon.sel = c;
+    session_dirty = true;
+    state_changed = true;
+    try draw_bars();
+}
+
+void switch_monitor(Monitor@ m) {
+    if (m == null || m == selmon) { return; }
+    try unfocus(selmon.sel, true);
+    selmon = m;
+}
+
+void send_to_monitor(Client@ c, Monitor@ m) {
+    Monitor@ from = try c.mon;
+    if (from == m) { return; }
+    try unfocus(c, true);
+    try detach(c);
+    try detach_stack(c);
+    try c.mon = m;
+    try c.tags = c.widget ? tag_mask(m) : view_of(m);
+    try attach(c);
+    try attach_stack(c);
+    try tidy_tags(from);
+    try tidy_tags(m);
+    try save(c);
+    try focus(null);
+    try arrange_all();
+}

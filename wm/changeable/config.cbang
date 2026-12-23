@@ -1,0 +1,105 @@
+// What this desktop looks like and what its keys do.
+//
+// config() runs at the start of every tick, so an edit here is in effect as
+// soon as `cbang apply` has swapped it in: keys are grabbed again and the
+// screen is laid out again when something changed.
+
+const int ALT = 8;      // Mod1
+const int SUPER = 64;   // Mod4
+const int SHIFT = 1;
+const int CTRL = 4;
+
+const int BORDER = 1;            // pixels around a window
+const int SNAP = 32;             // distance at which a dragged window sticks to an edge
+const int NEW_TAGS = 1;          // workspaces of a new monitor
+const float MASTER_PART = 0.55;  // the master area's share of the screen
+const int DRAG_MS = 2;           // a dragged window moves at most this often
+
+const int BLACK = 0x00050f;      // bar
+const int NAVY = 0x090d35;       // border of a window without focus
+const int AQUA = 0xa8dadc;       // text
+const int WHITE = 0xf1faee;      // selected text
+const int BLUE = 0x1d9bf0;       // selected
+const int LILAC = 0xb18dff;      // border of a locked window
+const int PLUM = 0x1a0a24;       // an agent's workspace
+const int ORCHID = 0xc77dff;     // an agent's workspace, selected
+
+void config() {
+    try put(font_name, "monospace:size=10");
+
+    try key(ALT, 'p', DO_RUN, 0, "dmenu_run -c -m %m -fn monospace:size=10 -nb '#00050f' -nf '#a8dadc' -sb '#1d9bf0' -sf '#f1faee'");
+    try key(ALT | SHIFT, XK_RETURN, DO_RUN, 0, "st");
+    try key(ALT | SHIFT, 'l', DO_RUN, 0, "st -e zsh -ic 'cd ~/Workspace/exocortex && bun run tui/src/main.ts'");
+    try key(ALT | SHIFT, XK_SPACE, DO_TERMINAL_HERE, 0, "st");
+
+    try key(ALT, 'b', DO_TOGGLE_BAR, 0, "");
+    try key(ALT, 'j', DO_FOCUS_NEXT, 1, "");
+    try key(ALT, 'k', DO_FOCUS_NEXT, -1, "");
+    try key(ALT, 'h', DO_RESIZE_COLUMN, -1, "");
+    try key(ALT, 'l', DO_RESIZE_COLUMN, 1, "");
+    try key(ALT, XK_RETURN, DO_ZOOM, 0, "");
+    try key(ALT, 'i', DO_LAYOUT, -1, "");
+    try key(ALT, 'm', DO_RESET_LAYOUT, 0, "");
+    try key(ALT | SHIFT, 'c', DO_CLOSE, 0, "");
+    try key(ALT | SHIFT, 'x', DO_KILL, 0, "");
+    try key(ALT | CTRL, XK_SPACE, DO_LOCK, 0, "");
+    try key(ALT | SHIFT, 'q', DO_QUIT, 0, "");
+
+    try key(ALT | SHIFT, 'j', DO_VIEW_NEXT, 1, "");
+    try key(ALT | SHIFT, 'k', DO_VIEW_NEXT, -1, "");
+    try key(ALT, 'e', DO_SWAP_TAG, -1, "");
+    try key(ALT | SHIFT, 'e', DO_SWAP_TAG, 1, "");
+    try key(ALT, 'o', DO_CREATE_TAG, 1, "");
+    try key(ALT | SHIFT, 'o', DO_CREATE_TAG, -1, "");
+    try key(ALT, 'd', DO_DELETE_TAG, 0, "");
+    try key(ALT | SHIFT, 'd', DO_DELETE_TAG, -1, "");
+    try key(ALT, XK_TAB, DO_VIEW, 0, "");
+    try key(ALT, '0', DO_VIEW, -1, "");
+    try key(ALT | SHIFT, '0', DO_TAG, -1, "");
+    for (int i = 0; i < 9; i++) {
+        try key(ALT, '1' + i, DO_VIEW, 1 << i, "");
+        try key(ALT | CTRL, '1' + i, DO_TOGGLE_VIEW, 1 << i, "");
+        try key(ALT | SHIFT, '1' + i, DO_TAG, 1 << i, "");
+        try key(ALT | CTRL | SHIFT, '1' + i, DO_TOGGLE_TAG, 1 << i, "");
+    }
+    try key(ALT, ',', DO_FOCUS_MONITOR, -1, "");
+    try key(ALT, '.', DO_FOCUS_MONITOR, 1, "");
+    try key(ALT | SHIFT, ',', DO_SEND_TO_MONITOR, -1, "");
+    try key(ALT | SHIFT, '.', DO_SEND_TO_MONITOR, 1, "");
+
+    try key(SUPER, 'l', DO_RUN, 0, "maim -s | xclip -selection clipboard -t image/png");
+    try key(SUPER, 'k', DO_RUN, 0, "xcolor | tr -d '\n' | xclip -selection clipboard");
+    try key(SUPER, 'v', DO_RUN, 0, "clipmenu -vi -c -t 80");
+    try key(SUPER, 'h', DO_RUN, 0, "dmenu-passwords");
+    try key(SUPER, 'f', DO_RUN, 0, "dmenu-timer");
+    try key(SUPER, 'd', DO_RUN, 0, "dmenu-stopwatch");
+    try key(SUPER, 'p', DO_RUN, 0, "dmenu-power");
+    try key(SUPER, 's', DO_RUN, 0, "dmenu-audio");
+    try key(SUPER, ';', DO_RUN, 0, "quickrec start");
+    try key(SUPER, 'j', DO_RUN, 0, "~/Workspace/system-programs/draw/draw");
+    try key(SUPER, 'm', DO_RUN, 0, "~/.local/bin/measure");
+    try key(0, XK_VOLUME_UP, DO_RUN, 0, "amixer set Master 5%+");
+    try key(0, XK_VOLUME_DOWN, DO_RUN, 0, "amixer set Master 5%-");
+    try key(SHIFT, XK_VOLUME_UP, DO_RUN, 0, "brightness +10");
+    try key(SHIFT, XK_VOLUME_DOWN, DO_RUN, 0, "brightness -10");
+    try key(0, XK_F6, DO_RUN, 0, "show-cam --fullscreen-toggle");
+    try key(SHIFT, XK_F6, DO_RUN, 0, "show-cam");
+    try key(0, XK_F13, DO_RUN, 0, "lock-keyboard on");
+
+    try button(ON_WINDOW, ALT, 1, DO_DRAG_MOVE, 0, "");
+    try button(ON_WINDOW, ALT, 2, DO_FLOAT, 0, "");
+    try button(ON_WINDOW, ALT, 3, DO_DRAG_SIZE, 0, "");
+    try button(ON_TITLE, 0, 2, DO_ZOOM, 0, "");
+    try button(ON_STATUS, 0, 2, DO_RUN, 0, "st");
+    try button(ON_TAGS, 0, 1, DO_VIEW, 0, "");       // the workspace clicked
+    try button(ON_TAGS, 0, 3, DO_TOGGLE_VIEW, 0, "");
+    try button(ON_TAGS, ALT, 1, DO_TAG, 0, "");
+    try button(ON_TAGS, ALT, 3, DO_TOGGLE_TAG, 0, "");
+}
+
+// What a new window is, by the text in its class. Runs before it is shown.
+void rules(Client@ c) {
+    if (try (has(c.kind, "Gimp") || has(c.kind, "show"))) { try c.floating = true; }
+    if (try has(c.kind, "Firefox")) { try c.tags = 1 << 8; }
+    if (try has(c.kind, "RecordCallWidget")) { try c.widget = true; }  // on every workspace, never focused
+}

@@ -1,0 +1,164 @@
+// Windows that agents open, and windows placed over IPC: they go to a
+// workspace of their own, or the one asked for, and never take the focus.
+
+// Agents' programs carry DWM_AI_TOKEN in their environment. Windows with the
+// same token share one workspace at the far right.
+void join_agent(Client@ c, Client@ leader) {
+    byte token[256]; byte label[256];
+    try put(token, c.launch_token);
+    try put(label, c.launch_label);
+    if (try (empty(token) && has(c.kind, "Xephyr") && starts(c.instance, "exo-xenv-") && starts(c.name, "xenv: "))) {
+        try put(token, c.instance);          // a nested desktop started without one
+        try put(label, c.name);
+    }
+    if (try empty(token) && leader != null) { try put(token, leader.aitoken); try put(label, leader.ailabel); }
+    if (try empty(token)) { return; }
+    if (try empty(label)) { try put(label, token); }
+
+    if (leader != null && try same(leader.aitoken, token)) { try c.mon = leader.mon; try c.tags = leader.tags; }
+    else {
+        Monitor@ found = null; int pos = 0;
+        for (Monitor@ m = mons; m != null && found == null; m = try m.next) {
+            for (int i = 0; i < try m.numtags && found == null; i++) {
+                if (try (m.tags[i].ai && !m.tags[i].closing && same(m.tags[i].aitoken, token))) { found = m; pos = i; }
+            }
+        }
+        if (found == null) {
+            found = try c.mon;
+            pos = try found.numtags;
+            if (!(try insert_tag(found, pos))) { return; }
+            try found.tags[pos].ai = true;
+            try put(found.tags[pos].aitoken, token);
+            try put(found.tags[pos].ailabel, label);
+        }
+        try c.mon = found;
+        try c.tags = 1 << pos;
+    }
+    try put(c.aitoken, token);
+    try put(c.ailabel, label);
+    try c.nofocusmanage = true;
+}
+
+// --- placements: "the next window of this program goes there" --------------
+
+enum PlaceState { PLACE_PENDING, PLACE_FULFILLED, PLACE_CANCELED, PLACE_EXPIRED, PLACE_FAILED }
+const int PLACES = 64;
+const long PLACE_KEEP_MS = 60000L;      // how long the outcome can be asked for
+
+struct Placement {
+    bool used;
+    byte token[40]; byte label[128]; byte trouble[128];
+    int mon; long tag;
+    bool owns_tag;           // the workspace was made for it
+    bool follow;             // show and focus the first window
+    bool tidy;               // delete the workspace once it is empty again
+    int matched;
+    PlaceState state;
+    long expires; long changed;
+}
+Placement places[64];
+
+int find_place(const byte[] token) {
+    for (int i = 0; i < PLACES; i++) { if (try (places[i].used && same(places[i].token, token))) { return i; } }
+    return -1;
+}
+
+int windows_placed(const byte[] token) {
+    int n = 0;
+    for (Client@ c in Client) { if (try (c.managed && same(c.ptoken, token))) { n++; } }
+    return n;
+}
+
+// A free slot, or the one whose outcome is oldest; -1 if all are in use.
+int new_place() {
+    Placement none;
+    int pick = -1;
+    long oldest = 0L;
+    for (int i = 0; i < PLACES; i++) {
+        if (!(try places[i].used)) { try places[i] = none; try places[i].used = true; return i; }
+        PlaceState s = try places[i].state;
+        if (s == PLACE_PENDING || (s == PLACE_FULFILLED && try windows_placed(places[i].token) > 0)) { continue; }
+        if (pick < 0 || try places[i].changed < oldest) { pick = i; oldest = try places[i].changed; }
+    }
+    if (pick >= 0) { try places[pick] = none; try places[pick].used = true; }
+    return pick;
+}
+
+// Its workspace became an ordinary one.
+void placement_kept(const byte[] token) {
+    int i = try empty(token) ? -1 : try find_place(token);
+    if (i >= 0) { try places[i].tidy = false; }
+}
+
+void place_failed(int i, const byte[] why) {
+    try places[i].state = PLACE_FAILED;
+    try places[i].changed = now;
+    try put(places[i].trouble, why);
+}
+
+void placements_lost(long id) {
+    for (int i = 0; i < PLACES; i++) {
+        if (try (places[i].used && places[i].tag == id && places[i].state == PLACE_PENDING)) {
+            try place_failed(i, "destination workspace was deleted");
+        }
+    }
+}
+
+// Put a new window where its placement says. False if it has none.
+bool place_by_token(Client@ c, Client@ leader) {
+    if (leader != null && !(try empty(leader.ptoken))) {
+        try put(c.ptoken, leader.ptoken);
+        try c.mon = leader.mon; try c.tags = leader.tags;
+        try c.nofocusmanage = true;
+        return true;
+    }
+    if (try empty(c.launch_place)) { return false; }
+    try expire_places();
+    try c.nofocusmanage = true;         // whatever became of it, do not take the focus
+    int i = try find_place(c.launch_place);
+    if (i < 0 || try (places[i].state != PLACE_PENDING && places[i].state != PLACE_FULFILLED)) { return true; }
+    Monitor@ m = try find_monitor(try places[i].mon);
+    int pos = m == null ? -1 : try tag_with(m, try places[i].tag);
+    if (pos < 0) { try place_failed(i, "destination workspace no longer exists"); return true; }
+    try put(c.ptoken, places[i].token);
+    try c.mon = m;
+    try c.tags = 1 << pos;
+    if (try (places[i].follow && places[i].matched == 0)) {
+        try switch_monitor(m);
+        try view(1 << pos);
+        try c.nofocusmanage = false;
+    }
+    if (boot == RUNNING) { try places[i].matched += 1; }
+    try places[i].state = PLACE_FULFILLED;
+    try places[i].expires = 0L;
+    try places[i].changed = now;
+    if (try places[i].tidy) { try m.tags[pos].pending = false; }
+    return true;
+}
+
+// End a placement. True if its workspace went with it.
+bool finish_place(int i, PlaceState state, const byte[] why) {
+    try places[i].state = state;
+    try places[i].expires = 0L;
+    try places[i].changed = now;
+    try put(places[i].trouble, why);
+    Monitor@ m = try find_monitor(try places[i].mon);
+    int pos = m == null ? -1 : try tag_with(m, try places[i].tag);
+    if (pos < 0) { return false; }
+    if (try same(m.tags[pos].ptoken, places[i].token)) { try free_placed_tag(m, pos, false); }
+    if (try (places[i].owns_tag && occupants(m, pos) == 0 && (view_of(m) & (1 << pos)) == 0 && m.numtags > 1)) {
+        try remove_tag(m, pos);
+        try arrange(m);
+        return true;
+    }
+    return false;
+}
+
+void expire_places() {
+    for (int i = 0; i < PLACES; i++) {
+        if (!(try places[i].used) || try places[i].state != PLACE_PENDING || try places[i].expires == 0L) { continue; }
+        long left = try places[i].expires - now;
+        if (left <= 0L) { bool gone = try finish_place(i, PLACE_EXPIRED, "placement expired before a window was managed"); }
+        else { try wake_in(left); }
+    }
+}

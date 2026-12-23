@@ -1,0 +1,253 @@
+// Reading one JSON object: the request of an IPC client. A request is held in
+// `rq`; lookups scan it anew, as requests are small.
+
+const int REQUEST_MAX = 16384;
+byte rq[16400]; int rq_len;
+int jp;                       // reading position
+int jv_from; int jv_to;       // the value the last lookup found
+long j_long; bool j_flag;     // what j_number() and j_bool() read
+
+int j_peek() { return jp < rq_len ? (int)(try rq[jp]) : -1; }
+
+void j_space() {
+    while (jp < rq_len) {
+        int ch = try rq[jp];
+        if (ch != ' ' && ch != '\t' && ch != '\n' && ch != 13 && ch != 11 && ch != 12) { return; }
+        jp++;
+    }
+}
+
+bool j_skip_text() {
+    if (try j_peek() != '"') { return false; }
+    jp++;
+    while (jp < rq_len) {
+        int ch = try rq[jp];
+        jp++;
+        if (ch == '"') { return true; }
+        if (ch < 32) { return false; }
+        if (ch != '\\') { continue; }
+        ch = try j_peek();
+        jp++;
+        if (ch == 'u') {
+            for (int i = 0; i < 4; i++) { if (try hex_value(try j_peek()) < 0) { return false; } jp++; }
+        } else if (ch != '"' && ch != '\\' && ch != '/' && ch != 'b' && ch != 'f' && ch != 'n' && ch != 'r' && ch != 't') { return false; }
+    }
+    return false;
+}
+
+int j_digits() {
+    int n = 0;
+    while (try j_peek() >= '0' && try j_peek() <= '9') { jp++; n++; }
+    return n;
+}
+
+bool j_skip_number() {
+    if (try j_peek() == '-') { jp++; }
+    if (try j_peek() == '0') { jp++; } else if (try j_digits() == 0) { return false; }
+    if (try j_peek() == '.') { jp++; if (try j_digits() == 0) { return false; } }
+    if (try j_peek() == 'e' || try j_peek() == 'E') {
+        jp++;
+        if (try j_peek() == '+' || try j_peek() == '-') { jp++; }
+        if (try j_digits() == 0) { return false; }
+    }
+    return true;
+}
+
+bool j_word(const byte[] word) {
+    for (int i = 0; i < len(word); i++) { if (try j_peek() != try word[i]) { return false; } jp++; }
+    return true;
+}
+
+depth(32) bool j_skip(int level) {
+    if (level > 24) { return false; }
+    try j_space();
+    int ch = try j_peek();
+    if (ch == '"') { return try j_skip_text(); }
+    if (ch == 't') { return try j_word("true"); }
+    if (ch == 'f') { return try j_word("false"); }
+    if (ch == 'n') { return try j_word("null"); }
+    if (ch != '{' && ch != '[') { return try j_skip_number(); }
+    int close = ch == '{' ? '}' : ']';
+    jp++;
+    try j_space();
+    if (try j_peek() == close) { jp++; return true; }
+    while (true) {
+        if (close == '}') {
+            if (!(try j_skip_text())) { return false; }
+            try j_space();
+            if (try j_peek() != ':') { return false; }
+            jp++;
+        }
+        if (!(try j_skip(level + 1))) { return false; }
+        try j_space();
+        ch = try j_peek();
+        jp++;
+        if (ch == close) { return true; }
+        if (ch != ',') { return false; }
+        try j_space();
+    }
+    return false;
+}
+
+// What is wrong with the request; empty if it is one object.
+void j_check(byte[] trouble) {
+    jp = 0;
+    try j_space();
+    if (try j_peek() != '{' || !(try j_skip(0))) { try put(trouble, "request must be one valid JSON object"); return; }
+    try j_space();
+    if (jp != rq_len) { try put(trouble, "unexpected data after JSON object"); return; }
+    try put(trouble, "");
+}
+
+bool j_put(byte[] dst, int at, int ch) {
+    if (at + 1 >= len(dst)) { return false; }
+    try dst[at] = (byte)ch;
+    return true;
+}
+
+int j_hex4(int at) {
+    int v = 0;
+    for (int i = 0; i < 4; i++) { v = (v << 4) | (try hex_value(try rq[at + i])); }
+    return v;
+}
+
+// Write the text at `from` into `dst`. False if it is not text or too long.
+bool j_text(int from, int to, byte[] dst) {
+    if (from >= to || try rq[from] != '"') { return false; }
+    int n = 0; int at = from + 1;
+    while (at < to - 1) {
+        int ch = try rq[at];
+        at++;
+        if (ch == '\\') {
+            ch = try rq[at];
+            at++;
+            if (ch == 'b') { ch = 8; } else if (ch == 'f') { ch = 12; } else if (ch == 'n') { ch = 10; }
+            else if (ch == 'r') { ch = 13; } else if (ch == 't') { ch = 9; }
+            else if (ch == 'u') {
+                int cp = try j_hex4(at);
+                at += 4;
+                if (cp >= 0xD800 && cp < 0xDC00 && at + 6 <= to && try (rq[at] == '\\' && rq[at + 1] == 'u')) {
+                    int low = try j_hex4(at + 2);
+                    at += 6;
+                    if (low < 0xDC00 || low > 0xDFFF) { return false; }
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                } else if (cp >= 0xD800 && cp < 0xE000) { return false; }
+                if (cp >= 0x80) {
+                    int more = cp >= 0x10000 ? 3 : cp >= 0x800 ? 2 : 1;
+                    int lead = more == 3 ? 0xF0 : more == 2 ? 0xE0 : 0xC0;
+                    if (!(try j_put(dst, n, lead | (cp >> (6 * more))))) { return false; }
+                    n++;
+                    while (more > 0) {
+                        more--;
+                        if (!(try j_put(dst, n, 0x80 | ((cp >> (6 * more)) & 63)))) { return false; }
+                        n++;
+                    }
+                    continue;
+                }
+                ch = cp;
+            }
+        }
+        if (!(try j_put(dst, n, ch))) { return false; }
+        n++;
+    }
+    try dst[n] = 0;
+    return true;
+}
+
+// Find a member of the object: true, with its value in jv_from..jv_to.
+bool j_has(const byte[] name) {
+    byte key_text[128];
+    jp = 0;
+    try j_space();
+    jp++;
+    try j_space();
+    while (try j_peek() == '"') {
+        int from = jp;
+        if (!(try j_skip_text())) { return false; }
+        int to = jp;
+        try j_space();
+        jp++;
+        try j_space();
+        jv_from = jp;
+        if (!(try j_skip(1))) { return false; }
+        jv_to = jp;
+        if (try j_text(from, to, key_text) && try same(key_text, name)) { return true; }
+        try j_space();
+        if (try j_peek() != ',') { return false; }
+        jp++;
+        try j_space();
+    }
+    return false;
+}
+
+bool j_string(const byte[] name, byte[] dst) { return try j_has(name) && try j_text(jv_from, jv_to, dst); }
+
+bool j_bool(const byte[] name) {
+    if (!(try j_has(name))) { return false; }
+    int ch = try rq[jv_from];
+    j_flag = ch == 't';
+    return ch == 't' || ch == 'f';
+}
+
+bool j_flag_or(const byte[] name, bool other) { return try j_bool(name) ? j_flag : other; }
+
+// Decimal or 0x hexadecimal, bare or as text.
+bool j_number(const byte[] name) {
+    if (!(try j_has(name))) { return false; }
+    byte text[96];
+    if (try rq[jv_from] == '"') { if (!(try j_text(jv_from, jv_to, text))) { return false; } }
+    else {
+        if (jv_to - jv_from >= 96) { return false; }
+        for (int i = jv_from; i < jv_to; i++) { try text[i - jv_from] = try rq[i]; }
+    }
+    return try parse_long(text, 10);
+}
+
+bool parse_long(const byte[] text, int base) {
+    int at = 0;
+    bool minus = try text[0] == '-';
+    if (minus) { at++; }
+    if (try (text[at] == '0' && (text[at + 1] == 'x' || text[at + 1] == 'X'))) { base = 16; at += 2; }
+    int from = at;
+    long v = 0L;
+    while (try text[at] != 0) {
+        int d = try hex_value(try text[at]);
+        if (d < 0 || d >= base || at - from > 18) { return false; }
+        v = v * (long)base + (long)d;
+        at++;
+    }
+    j_long = minus ? -v : v;
+    return at > from;
+}
+
+bool j_int(const byte[] name) {
+    if (!(try j_number(name))) { return false; }
+    return j_long >= -2147483648L && j_long <= 2147483647L;
+}
+
+// --- writing the reply -------------------------------------------------------------
+
+byte reply[524288]; int reply_len;
+
+void r_char(int ch) { try reply[reply_len] = (byte)ch; reply_len++; }
+void r_raw(const byte[] s) { for (int i = 0; i < len(s); i++) { byte ch = try s[i]; if (ch == 0) { return; } try r_char(ch); } }
+void r_long(long v) { byte t[24]; try cat_long(t, v); try r_raw(t); }
+void r_int(int v) { try r_long((long)v); }
+void r_hex(long v, int width) { byte t[24]; try cat_hex(t, v, width); try r_raw(t); }
+void r_bool(bool v) { if (v) { try r_raw("true"); } else { try r_raw("false"); } }
+
+void r_text(const byte[] s) {
+    try r_char('"');
+    for (int i = 0; i < len(s); i++) {
+        int ch = try s[i];
+        if (ch == 0) { break; }
+        if (ch == '"' || ch == '\\') { try r_char('\\'); try r_char(ch); }
+        else if (ch == 8) { try r_raw("\\b"); } else if (ch == 12) { try r_raw("\\f"); } else if (ch == 10) { try r_raw("\\n"); }
+        else if (ch == 13) { try r_raw("\\r"); } else if (ch == 9) { try r_raw("\\t"); }
+        else if (ch < 32) { try r_raw("\\u00"); try r_hex((long)ch, 2); }
+        else { try r_char(ch); }
+    }
+    try r_char('"');
+}
+
+void r_text_or_null(const byte[] s) { if (try empty(s)) { try r_raw("null"); } else { try r_text(s); } }

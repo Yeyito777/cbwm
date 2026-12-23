@@ -1,0 +1,325 @@
+// The X11 protocol, spoken over the server's socket. Nothing here waits:
+// a question is sent with ask() and its answer comes to answer() later.
+
+const int XBUF = 4194304;
+byte xin[4194304];  int xin_len;
+byte xout[4194304]; int xout_len;
+byte piece[65536];
+
+int xconn;
+bool xready;         // the server has let us in
+int xseq;            // number of the last request sent
+
+int root; int root_visual; int root_depth; int black_pixel;
+int id_base; int id_step; int id_last;
+int keycode_min; int keycode_max;
+int screen_mm;       // the screen's height in millimetres
+int screen_px;
+
+enum Question {
+    ASK_NOTHING, ASK_ATOM, ASK_EXTENSION, ASK_SYNC, ASK_KEYMAP, ASK_MODIFIERS, ASK_POINTER,
+    ASK_SCREENS, ASK_TREE, ASK_ATTRIBUTES, ASK_GEOMETRY, ASK_PROPERTY, ASK_OWNER, ASK_GRAB
+}
+
+struct Ask { int seq; Question what; int arg; Client@ c; }
+const int ASKS = 16384;      // a power of two
+Ask asks[16384];
+int ask_first; int ask_end;
+
+void w8(int v)  { try xout[xout_len] = (byte)v; xout_len += 1; }
+void w16(int v) { try put_short(xout, xout_len, v & 65535); xout_len += 2; }
+void w32(int v) { try put_int(xout, xout_len, v); xout_len += 4; }
+
+void w_text(const byte[] s, int n) {
+    for (int i = 0; i < n; i++) { try xout[xout_len + i] = try s[i]; }
+    xout_len += n;
+    while ((n & 3) != 0) { try w8(0); n++; }
+}
+
+// Start a request of `words` four-byte words, this one included.
+void request(int op, int data, int words) {
+    if (xout_len + 4 * words > XBUF) { try send_x(); }
+    try w8(op); try w8(data); try w16(words);
+    xseq += 1;
+}
+
+// The request just written has an answer.
+void ask(Question what, int arg, Client@ c) {
+    if (ask_end - ask_first >= ASKS) { fail TooBig; }
+    Ask a;
+    a.seq = xseq; a.what = what; a.arg = arg; a.c = c;
+    try asks[ask_end & (ASKS - 1)] = a;
+    ask_end += 1;
+}
+
+void send_x() {
+    if (xout_len == 0) { return; }
+    int sent = try tcp_send(xconn, xout, xout_len);
+    if (sent <= 0) { return; }
+    int left = xout_len - sent;
+    int i = 0;
+    while (i + 4 <= left) { try put_int(xout, i, try get_int(xout, sent + i)); i += 4; }
+    while (i < left) { try xout[i] = try xout[sent + i]; i++; }
+    xout_len = left;
+}
+
+// Everything that has arrived. False once the server is gone.
+bool receive_x() {
+    for (int k = 0; k < 64; k++) {
+        if (xin_len + len(piece) > XBUF) { return true; }
+        int n = tcp_recv(xconn, piece) catch -1;
+        if (n < 0) { return false; }
+        if (n == 0) { return true; }
+        int i = 0;
+        while (i + 4 <= n) { try put_int(xin, xin_len + i, try get_int(piece, i)); i += 4; }
+        while (i < n) { try xin[xin_len + i] = try piece[i]; i++; }
+        xin_len += n;
+        if (n < len(piece)) { return true; }
+    }
+    return true;
+}
+
+void connect_x() {
+    byte where[128]; byte path[128];
+    int n = env_read("DISPLAY", where);
+    int at = 0;
+    while (at < n && try where[at] != ':') { at++; }
+    int number_at = at + 1;
+    try put(path, "/tmp/.X11-unix/X");
+    while (number_at < n && try where[number_at] >= '0' && try where[number_at] <= '9') {
+        try cat_char(path, try where[number_at]);
+        number_at++;
+    }
+    xconn = try local_connect(path);
+    xin_len = 0; xout_len = 0; xseq = 0; ask_first = 0; ask_end = 0; xready = false;
+    try w8('l'); try w8(0); try w16(11); try w16(0);
+    if (cookie_len > 0) {
+        try w16(18); try w16(cookie_len); try w16(0);
+        try w_text("MIT-MAGIC-COOKIE-1", 18);
+        try w_text(cookie, cookie_len);
+    } else { try w16(0); try w16(0); try w16(0); }
+}
+
+// The server's greeting. Returns the bytes used, 0 if it is not all here.
+int greeting() {
+    if (xin_len < 8) { return 0; }
+    int size = 8 + 4 * try get_short(xin, 6);
+    if (xin_len < size) { return 0; }
+    if (try xin[0] != 1) { try say("the X server refused the connection"); fail NotAllowed; }
+    id_base = try get_int(xin, 12);
+    int mask = try get_int(xin, 16);
+    id_step = mask & -mask;
+    id_mask = mask;
+    int vendor = try get_short(xin, 24);
+    int formats = try xin[29];
+    keycode_min = try xin[34];
+    keycode_max = try xin[35];
+    int s = 40 + ((vendor + 3) & ~3) + 8 * formats;
+    root = try get_int(xin, s);
+    black_pixel = try get_int(xin, s + 12);
+    sw = try get_short(xin, s + 20);
+    sh = try get_short(xin, s + 22);
+    screen_px = sh;
+    screen_mm = try get_short(xin, s + 26);
+    root_visual = try get_int(xin, s + 32);
+    root_depth = try xin[s + 38];
+    xready = true;
+    return size;
+}
+
+int new_id() { id_last += 1; return id_base | (id_last * id_step); }
+
+// --- requests ---------------------------------------------------------------
+
+const int CW_BACK_PIXMAP = 1;
+const int CW_BORDER = 8;
+const int CW_OVERRIDE = 512;
+const int CW_EVENTS = 2048;
+const int CW_CURSOR = 16384;
+
+void set_attribute(int win, int which, int value) {
+    try request(2, 0, 4); try w32(win); try w32(which); try w32(value);
+}
+void set_border(Client@ c, int color) { try set_attribute(c.win, CW_BORDER, color); }
+
+void map_window(int win) { try request(8, 0, 2); try w32(win); }
+void unmap_window(int win) { try request(10, 0, 2); try w32(win); }
+void destroy_window(int win) { try request(4, 0, 2); try w32(win); }
+
+void raise(int win) { try request(12, 0, 4); try w32(win); try w16(64); try w16(0); try w32(0); }
+
+void put_below(int win, int sibling) {
+    try request(12, 0, 5); try w32(win); try w16(32 | 64); try w16(0); try w32(sibling); try w32(1);
+}
+
+void move_window(int win, int x, int y) {
+    try request(12, 0, 5); try w32(win); try w16(3); try w16(0); try w32(x); try w32(y);
+}
+
+void place_window(int win, int x, int y, int w, int h) {
+    try request(12, 0, 7); try w32(win); try w16(15); try w16(0); try w32(x); try w32(y); try w32(w); try w32(h);
+}
+
+void place_client(Client@ c) {
+    try request(12, 0, 8); try w32(c.win); try w16(31); try w16(0);
+    try w32(c.x); try w32(c.y); try w32(c.w); try w32(c.h); try w32(c.bw);
+}
+
+void set_border_width(int win, int w) { try request(12, 0, 4); try w32(win); try w16(16); try w16(0); try w32(w); }
+
+void input_focus(int win) { try request(42, 1, 3); try w32(win); try w32(0); }
+
+void set_ints(int win, int property, int kind, const int[] values, int n) {
+    try request(18, 0, 6 + n);
+    try w32(win); try w32(property); try w32(kind); try w32(32); try w32(n);
+    for (int i = 0; i < n; i++) { try w32(try values[i]); }
+}
+
+void set_one(int win, int property, int kind, int value) {
+    try request(18, 0, 7);
+    try w32(win); try w32(property); try w32(kind); try w32(32); try w32(1); try w32(value);
+}
+
+void append_one(int win, int property, int kind, int value) {
+    try request(18, 2, 7);
+    try w32(win); try w32(property); try w32(kind); try w32(32); try w32(1); try w32(value);
+}
+
+void set_text(int win, int property, int kind, const byte[] s, int n) {
+    try request(18, 0, 6 + (n + 3) / 4);
+    try w32(win); try w32(property); try w32(kind); try w32(8); try w32(n);
+    try w_text(s, n);
+}
+
+void delete_property(int win, int property) { try request(19, 0, 3); try w32(win); try w32(property); }
+
+// `which` says what the answer is for; see told_property().
+void ask_property(int win, int property, int words, bool remove, int which, Client@ c) {
+    try request(20, remove ? 1 : 0, 6);
+    try w32(win); try w32(property); try w32(0); try w32(0); try w32(words);
+    try ask(ASK_PROPERTY, which, c);
+}
+
+// A ClientMessage carrying one of the window's WM_PROTOCOLS.
+void send_protocol(int win, int protocol) {
+    try request(25, 0, 11); try w32(win); try w32(0);
+    try w8(33); try w8(32); try w16(0); try w32(win); try w32(A_WM_PROTOCOLS);
+    try w32(protocol); try w32(0); try w32(0); try w32(0); try w32(0);
+}
+
+// Tell a window where it is.
+void send_configure(Client@ c) {
+    try request(25, 0, 11); try w32(c.win); try w32(0x20000);
+    try w8(22); try w8(0); try w16(0); try w32(c.win); try w32(c.win); try w32(0);
+    try w16(c.x); try w16(c.y); try w16(c.w); try w16(c.h); try w16(c.bw); try w8(0); try w8(0);
+    try w32(0);
+}
+
+void grab_key(int code, int mods) {
+    try request(33, 1, 4); try w32(root); try w16(mods); try w8(code); try w8(1); try w8(1); try w8(0); try w16(0);
+}
+void ungrab_keys() { try request(34, 0, 3); try w32(root); try w16(0x8000); try w16(0); }
+
+const int BUTTON_EVENTS = 0xC;
+void grab_button(int win, int which, int mods, int pointer_mode) {
+    try request(28, 0, 6); try w32(win); try w16(BUTTON_EVENTS); try w8(pointer_mode); try w8(0);
+    try w32(0); try w32(0); try w8(which); try w8(0); try w16(mods);
+}
+void ungrab_buttons(int win) { try request(29, 0, 3); try w32(win); try w16(0x8000); try w16(0); }
+
+// Let a press that was held back go on: to the window (replay) or not.
+void allow_events(bool replay) { try request(35, replay ? 2 : 0, 2); try w32(0); }
+
+void warp_into(int win, int x, int y) {
+    try request(41, 0, 6); try w32(0); try w32(win); try w32(0); try w32(0); try w16(x); try w16(y);
+}
+
+void kill_x_client(int win) { try request(113, 0, 2); try w32(win); }
+
+void no_operation() { try request(127, 0, 1); }
+
+int standard_cursor(int face, int shape) {
+    int id = try new_id();
+    try request(94, 0, 8); try w32(id); try w32(face); try w32(face); try w16(shape); try w16(shape + 1);
+    try w16(0); try w16(0); try w16(0); try w16(65535); try w16(65535); try w16(65535);
+    return id;
+}
+
+// --- atoms --------------------------------------------------------------------
+
+const int A_ATOM = 4;            // the ones every server has
+const int A_CARDINAL = 6;
+const int A_STRING = 31;
+const int A_WINDOW = 33;
+const int A_WM_HINTS = 35;
+const int A_WM_NAME = 39;
+const int A_WM_NORMAL_HINTS = 40;
+const int A_WM_CLASS = 67;
+const int A_WM_TRANSIENT_FOR = 68;
+const int A_RESOURCE_MANAGER = 23;
+
+int A_UTF8; int A_WM_PROTOCOLS; int A_WM_DELETE; int A_WM_STATE; int A_WM_TAKE_FOCUS;
+int A_NET_SUPPORTED; int A_NET_NAME; int A_NET_STATE; int A_NET_CHECK; int A_NET_FULLSCREEN;
+int A_NET_ACTIVE; int A_NET_TYPE; int A_NET_DIALOG; int A_NET_CLIENTS; int A_NET_PID;
+int A_SAVE_ARGV; int A_HANDOVER; int A_CWD;
+const int ATOMS = 18;
+
+void ask_atom(const byte[] name, int index) {
+    int n = try text_len(name);
+    try request(16, 0, 2 + (n + 3) / 4); try w16(n); try w16(0);
+    try w_text(name, n);
+    try ask(ASK_ATOM, index, null);
+}
+
+void ask_atoms() {
+    try ask_atom("UTF8_STRING", 0);
+    try ask_atom("WM_PROTOCOLS", 1);
+    try ask_atom("WM_DELETE_WINDOW", 2);
+    try ask_atom("WM_STATE", 3);
+    try ask_atom("WM_TAKE_FOCUS", 4);
+    try ask_atom("_NET_SUPPORTED", 5);
+    try ask_atom("_NET_WM_NAME", 6);
+    try ask_atom("_NET_WM_STATE", 7);
+    try ask_atom("_NET_SUPPORTING_WM_CHECK", 8);
+    try ask_atom("_NET_WM_STATE_FULLSCREEN", 9);
+    try ask_atom("_NET_ACTIVE_WINDOW", 10);
+    try ask_atom("_NET_WM_WINDOW_TYPE", 11);
+    try ask_atom("_NET_WM_WINDOW_TYPE_DIALOG", 12);
+    try ask_atom("_NET_CLIENT_LIST", 13);
+    try ask_atom("_NET_WM_PID", 14);
+    try ask_atom("_DWM_SAVE_ARGV", 15);
+    try ask_atom("_DWM_RESTART", 16);
+    try ask_atom("_ST_CWD", 17);
+}
+
+void told_atom(int index, int atom) {
+    switch (index) {
+        case 0: A_UTF8 = atom;
+        case 1: A_WM_PROTOCOLS = atom;
+        case 2: A_WM_DELETE = atom;
+        case 3: A_WM_STATE = atom;
+        case 4: A_WM_TAKE_FOCUS = atom;
+        case 5: A_NET_SUPPORTED = atom;
+        case 6: A_NET_NAME = atom;
+        case 7: A_NET_STATE = atom;
+        case 8: A_NET_CHECK = atom;
+        case 9: A_NET_FULLSCREEN = atom;
+        case 10: A_NET_ACTIVE = atom;
+        case 11: A_NET_TYPE = atom;
+        case 12: A_NET_DIALOG = atom;
+        case 13: A_NET_CLIENTS = atom;
+        case 14: A_NET_PID = atom;
+        case 15: A_SAVE_ARGV = atom;
+        case 16: A_HANDOVER = atom;
+        case 17: A_CWD = atom;
+    }
+}
+
+int XINERAMA; int XRES; int XKB;     // the extensions' first request codes, 0 if absent
+
+void ask_extension(const byte[] name, int index) {
+    int n = try text_len(name);
+    try request(98, 0, 2 + (n + 3) / 4); try w16(n); try w16(0);
+    try w_text(name, n);
+    try ask(ASK_EXTENSION, index, null);
+}
