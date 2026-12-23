@@ -278,6 +278,15 @@ def x_dies(d):
     d.win('a'); d.x.kill(); t = time.time(); eq(d.wm.wait(5), 0); return f'{time.time() - t:.2f} s'
 
 @test()
+def no_display(d):
+    """Without a display, or with another window manager there, it says so and ends."""
+    log = d.dir / 'other'; log.mkdir()
+    for display, says in ((':399', 'cannot open the display'), (d.env['DISPLAY'], 'already running')):
+        env = {**d.env, 'DISPLAY': display, 'DWM_RUNTIME_DIR': str(log), 'DWM_IPC_SOCKET': str(log / 'ipc.sock')}
+        r = subprocess.run([d.wm_path], env=env, timeout=20, capture_output=True, text=True); eq(r.returncode, 1, display)
+        text = (log / 'cbwm.log').read_text() + r.stderr; assert says in text, text
+
+@test()
 def quit_early(d):
     """SIGTERM while it starts."""
     d.quit(); s = d.start; d.wm = subprocess.Popen([d.wm_path], env=d.env); time.sleep(.15); t = time.time(); assert d.quit(5) in (0, -signal.SIGTERM); return f'{time.time() - t:.2f} s'

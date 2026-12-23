@@ -605,7 +605,7 @@ holderended(int status)
 
 	drop();
 	holder = 0;
-	if (finished)
+	if (finished || ending)
 		return;
 	if (WIFSIGNALED(status))
 		note("the program ended by signal %d after %llu ms", WTERMSIG(status), (unsigned long long)lived);
@@ -861,5 +861,5 @@ main(int argc, char *argv[])
 	}
 	filesstop();
 	unlink(sockpath);
-	return 0;
+	return !everran && !ending; /* it never managed anything, and nobody stopped it */
 }

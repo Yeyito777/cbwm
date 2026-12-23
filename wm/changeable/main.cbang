@@ -95,7 +95,7 @@ void step_boot() {
             try s_begin('h'); try s_end();
         }
         if (!greeted) { return; }
-        try connect_x();
+        connect_x() catch (e) { try say("cannot open the display"); try leave(true); return; }
         boot = AT_GREETING;
         return;
     }
