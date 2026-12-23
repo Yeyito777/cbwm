@@ -11,8 +11,9 @@ deleted as needed, sessions that come back, and a control socket.
 
 ## Install
 
-Needs a C compiler, FreeType, fontconfig, and `cbang`, the C! compiler, in
-`PATH`. (cbang is not public yet.)
+Needs a C compiler, FreeType, fontconfig, and
+[`cbang`](https://github.com/Yeyito777/cbang), the C! compiler, in `PATH`. For
+cbwm it can be built with `make NATIVE=0`, without a graphics driver.
 
 ```sh
 make
