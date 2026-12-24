@@ -3,6 +3,7 @@
  * win [name=N] [title=T] [class=C] [size=WxH] [at=X,Y] [min=WxH] [max=WxH] [inc=WxH]
  *     [base=WxH] [aspect=A/B-C/D] [transient=ID] [colour=RRGGBB] [dialog] [stubborn] [noinput]
  *     [stay]: live on without a stdin [takefocus] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
+ *     [startedby=PID]: of a cbang program that had waited to be used
  * It prints its window's number, then a line per thing that happens to it. */
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
@@ -119,6 +120,10 @@ main(int n, char **v)
 		XChangeProperty(d, w, state, XA_ATOM, 32, PropModeReplace, (unsigned char *)&full, 1);
 	if ((s = opt(n, v, "transient")))
 		XSetTransientForHint(d, w, strtoul(s, NULL, 0));
+	if ((s = opt(n, v, "startedby"))) {
+		long pid = atol(s);
+		XChangeProperty(d, w, XInternAtom(d, "_CBANG_STARTED_BY", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
+	}
 	XMapWindow(d, w);
 	XFlush(d);
 	printf("%lu\n", w);

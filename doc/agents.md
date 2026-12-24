@@ -15,7 +15,9 @@ dwm-ai-launch --token vm:devbox --label "vm: devbox" -- virt-viewer devbox
 ```
 
 cbwm finds the token by the window's process (`_NET_WM_PID`, else what the X
-server knows) and its ancestors, in `/proc/PID/environ`. A dialog belongs with
+server knows) and its ancestors, in `/proc/PID/environ`. A C! program that had
+waited to be used (`cbang --spare`) names who asked for it in
+`_CBANG_STARTED_BY`: then that process and its ancestors count. A dialog belongs with
 the window it is for. Xephyr windows with the instance `exo-xenv-NAME` and a
 title that begins with `xenv: ` count as an agent's even without the variables.
 

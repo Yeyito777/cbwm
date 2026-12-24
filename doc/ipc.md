@@ -298,6 +298,7 @@ answer.
 ## Troubleshooting and limitations
 
 - A client must publish `_NET_WM_PID` for process-environment placement.
+  `_CBANG_STARTED_BY` goes before it, for a program that ran before it was asked for.
 - Applications that delegate window creation to an already-running
   single-instance process may not inherit `DWM_PLACEMENT_TOKEN`; their window
   can miss the reservation. A future window-property or startup-notification-ID

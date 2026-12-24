@@ -53,12 +53,15 @@ void tick() {
     tick_wait((int)wait_ms);
 }
 
+bool late_atom;
+
 // What is done once at the end of a tick, however often it was asked for.
 void look_after() {
     if (config_hash != config_seen) {
         if (config_seen != 0L) { keys_dirty = true; buttons_dirty = true; try redo_borders(); try arrange_all(); try draw_bars(); }
         config_seen = config_hash;
     }
+    if (A_STARTED_BY == 0 && !late_atom) { late_atom = true; try ask_atom("_CBANG_STARTED_BY", 18); }     // code applied to one that runs
     if (!(try same(font_name, font_open))) { try ask_font(); }
     if (keys_dirty) { try grab_keys(); }
     if (buttons_dirty) {

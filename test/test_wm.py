@@ -210,6 +210,16 @@ def widget(d):
     d.move(400, 250); settle(d); assert d.focused() != 'w'
 
 @test()
+def started_by(d):
+    """A program that had waited to be used: its window goes where whoever asked for it wants it, and is closed by its own process."""
+    agent = {'DWM_AI_TAG': '1', 'DWM_AI_TOKEN': 't9', 'DWM_AI_LABEL': 'agent t9', 'DWM_AI_POLICY': 'autodelete-pristine'}
+    d.win('a'); asked = spawn(['sleep', '60'], env={**d.env, **agent}); plain = spawn(['sleep', '60'], env=d.env)
+    d.win('s', f'startedby={asked.pid}'); settle(d); eq([(t['occupied'] != 0, t.get('label') or '') for t in tags(d)][-1][0], True); eq(len(tags(d)), 2, 'a workspace of its own'); eq(client(d, 's')['pid'], d.windows['s'].p.pid)
+    old = d.env; d.env = {**old, **agent}; d.win('p', f'startedby={plain.pid}'); d.env = old; settle(d); eq(len(tags(d)), 2, 'what the waiting one was started with does not count')
+    eq(client(d, 'p')['tags'], client(d, 'a')['tags']); d.drop('s'); settle(d); eq(len(tags(d)), 1, 'gone with its window')
+    asked.kill(); plain.kill()
+
+@test()
 def override(d):
     """Windows that place themselves (menus) stay above, whatever is raised."""
     d.win('a'); m = d.win('m', 'override', 'size=200x100', 'at=300,200', managed=False); settle(d); d.win('b'); d.win('f', 'dialog', 'size=500x400', 'at=250,150'); settle(d)

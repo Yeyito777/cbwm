@@ -97,7 +97,8 @@ Told told_from(int what) {
         case 14: return P_STATUS;
         case 15: return P_RESOURCES;
         case 16: return P_OLD_STATE;
-        default: return P_OLD_LIST;
+        case 17: return P_OLD_LIST;
+        default: return P_STARTED_BY;
     }
 }
 

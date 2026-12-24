@@ -261,7 +261,7 @@ const int A_RESOURCE_MANAGER = 23;
 
 int A_UTF8; int A_WM_PROTOCOLS; int A_WM_DELETE; int A_WM_STATE; int A_WM_TAKE_FOCUS;
 int A_NET_SUPPORTED; int A_NET_NAME; int A_NET_STATE; int A_NET_CHECK; int A_NET_FULLSCREEN;
-int A_NET_ACTIVE; int A_NET_TYPE; int A_NET_DIALOG; int A_NET_CLIENTS; int A_NET_PID;
+int A_NET_ACTIVE; int A_NET_TYPE; int A_NET_DIALOG; int A_NET_CLIENTS; int A_NET_PID; int A_STARTED_BY;
 int A_SAVE_ARGV; int A_HANDOVER; int A_CWD;
 const int ATOMS = 18;
 
@@ -291,6 +291,7 @@ void ask_atoms() {
     try ask_atom("_DWM_SAVE_ARGV", 15);
     try ask_atom("_DWM_RESTART", 16);
     try ask_atom("_ST_CWD", 17);
+    try ask_atom("_CBANG_STARTED_BY", 18);
 }
 
 void told_atom(int index, int atom) {
@@ -313,6 +314,7 @@ void told_atom(int index, int atom) {
         case 15: A_SAVE_ARGV = atom;
         case 16: A_HANDOVER = atom;
         case 17: A_CWD = atom;
+        case 18: A_STARTED_BY = atom;
     }
 }
 

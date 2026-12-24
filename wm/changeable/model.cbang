@@ -55,6 +55,7 @@ struct Client {
     byte kind[128]; byte instance[128];    // WM_CLASS
     int transient;
     int netpid; int respid; int pid;
+    int startpid;            // of a cbang program that had waited to be used: who asked for it, 0 otherwise
     bool takes_focus; bool takes_delete;   // WM_PROTOCOLS
     int hints[9]; int nhints;              // WM_HINTS
     int size[18]; int nsize;               // WM_NORMAL_HINTS

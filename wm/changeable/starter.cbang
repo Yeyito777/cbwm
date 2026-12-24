@@ -109,8 +109,12 @@ void told_launch() {
     Client@ c = try find_any(win);
     int n = try f_int();
     if (c == null) { return; }
-    try c.npids = n;
-    for (int i = 0; i < n; i++) { try c.pids[i] = try f_int(); }
+    try c.npids = 0;
+    if (try c.startpid > 1) { try c.pids[0] = c.pid; try c.npids = 1; }     // its own come first, then those of who asked for it
+    for (int i = 0; i < n; i++) {
+        int pid = try f_int();
+        if (try c.npids < len(c.pids)) { try c.pids[c.npids] = pid; try c.npids += 1; }
+    }
     byte text[256];
     try f_text(c.launch_place);
     try f_text(c.launch_token);

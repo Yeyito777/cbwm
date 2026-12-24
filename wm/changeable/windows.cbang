@@ -2,7 +2,7 @@
 
 enum Told {
     P_NETNAME, P_NAME, P_CLASS, P_TRANSIENT, P_HINTS, P_SIZE, P_STATE, P_TYPE, P_PID, P_PROTOCOLS,
-    P_SAVE, P_WMSTATE, P_HANDOVER, P_CWD, P_STATUS, P_RESOURCES, P_OLD_STATE, P_OLD_LIST
+    P_SAVE, P_WMSTATE, P_HANDOVER, P_CWD, P_STATUS, P_RESOURCES, P_OLD_STATE, P_OLD_LIST, P_STARTED_BY
 }
 
 Client@ arrivals[*];              // announced, not yet managed, oldest first
@@ -35,6 +35,7 @@ void announce(int win) {
     try ask_about(c, P_STATE);
     try ask_about(c, P_TYPE);
     try ask_about(c, P_PID);
+    if (A_STARTED_BY != 0) { try ask_about(c, P_STARTED_BY); }
     try ask_about(c, P_PROTOCOLS);
     try ask_about(c, P_SAVE);
     try ask_about(c, P_WMSTATE);
@@ -60,6 +61,7 @@ void ask_about(Client@ c, Told what) {
         case P_STATE: property = A_NET_STATE; words = 32;
         case P_TYPE: property = A_NET_TYPE; words = 1;
         case P_PID: property = A_NET_PID; words = 1;
+        case P_STARTED_BY: property = A_STARTED_BY; words = 1;
         case P_PROTOCOLS: property = A_WM_PROTOCOLS; words = 32;
         case P_SAVE: property = A_SAVE_ARGV; words = 1023;
         case P_WMSTATE: property = A_WM_STATE; words = 2;
@@ -200,6 +202,8 @@ void told_property(Told what, Client@ c, int at, bool ok) {
     } else if (what == P_PID) {
         try c.netpid = first;
         if (first > 0) { try c.pid = first; }
+    } else if (what == P_STARTED_BY) {
+        try c.startpid = first;
     } else if (what == P_PROTOCOLS) {
         try c.takes_focus = false;
         try c.takes_delete = false;
@@ -412,7 +416,7 @@ void welcome() {
         try c.asked_launch = true;
         if (try c.netpid > 0) { try c.pid = c.netpid; } else { try c.pid = c.respid; }
         if (try c.pid > 1) {
-            try s_begin('l'); try s_int(c.win); try s_int(c.pid); try s_end();
+            try s_begin('l'); try s_int(c.win); try s_int(c.startpid > 1 ? c.startpid : c.pid); try s_end();
             try c.waiting += 1;
         }
     }
