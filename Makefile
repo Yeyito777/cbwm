@@ -6,7 +6,7 @@ CFLAGS += -std=c11 -Wall -Wextra -Wno-unused-parameter -DPREFIX='"$(PREFIX)"' `p
 LDLIBS = `pkg-config --libs freetype2 fontconfig` -lm -lpthread
 STARTER = $(wildcard starter/*.c)
 
-cbwm: $(STARTER) starter/starter.h Makefile
+cbwm: $(STARTER) starter/starter.h starter/signals.h Makefile
 	$(CC) $(CFLAGS) -o $@ $(STARTER) $(LDFLAGS) $(LDLIBS)
 
 # The binary, the source to begin with, and the cbang it was tested with.
@@ -21,10 +21,14 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/cbwm $(addprefix $(DESTDIR)$(PREFIX)/bin/,$(notdir $(wildcard scripts/*)))
 	rm -rf $(DESTDIR)$(PREFIX)/lib/cbwm $(DESTDIR)$(PREFIX)/share/cbwm
 
-test: cbwm
+test-shutdown: test/shutdown.c starter/signals.h
+	$(CC) $(CFLAGS) -Istarter -o test/shutdown test/shutdown.c
+	./test/shutdown
+
+test: cbwm test-shutdown
 	python3 test/test_wm.py
 
 clean:
-	rm -f cbwm
+	rm -f cbwm test/shutdown
 
-.PHONY: install uninstall test clean
+.PHONY: install uninstall test test-shutdown clean
