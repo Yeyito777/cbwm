@@ -127,15 +127,8 @@ void save_all() {
     }
 }
 
-// Files move with their workspaces.
-void retag_files(Monitor@ m) {
-    for (Client@ c = try m.clients; c != null; c = try c.next) {
-        try c.savetag = lowest_tag(c.tags);
-        try c.savehash = 0L;
-    }
-    session_dirty = true;
-}
-
+// Track the directory of each existing file through renames. It need not
+// be the client's new leftmost tag. save_now will reconcile those two.
 void rename_tag_dir(Monitor@ m, int from, int to) {
     byte a[1200]; byte b[1200];
     try tag_dir(a, m, from);
@@ -147,7 +140,10 @@ void files_tag_inserted(Monitor@ m, int pos) {
     if (!persist) { return; }
     for (int i = try m.numtags - 2; i >= pos; i--) { try rename_tag_dir(m, i, i + 1); }
     try make_tag_dir(m, pos);
-    try retag_files(m);
+    for (Client@ c in Client) {
+        if (try (c.savemon == m.num && c.savetag >= pos)) { try c.savetag += 1; }
+    }
+    session_dirty = true;
 }
 
 void files_tag_removed(Monitor@ m, int pos) {
@@ -156,7 +152,12 @@ void files_tag_removed(Monitor@ m, int pos) {
     try tag_dir(path, m, pos);
     try file_op('d', path);
     for (int i = pos; i < try m.numtags; i++) { try rename_tag_dir(m, i + 1, i); }
-    try retag_files(m);
+    for (Client@ c in Client) {
+        if (try c.savemon != m.num) { continue; }
+        if (try c.savetag == pos) { try c.savemon = -1; }
+        else if (try c.savetag > pos) { try c.savetag -= 1; }
+    }
+    session_dirty = true;
 }
 
 void files_tags_swapped(Monitor@ m, int a, int b) {
@@ -168,7 +169,12 @@ void files_tags_swapped(Monitor@ m, int a, int b) {
     try rename_file(from, aside);
     try rename_file(to, from);
     try rename_file(aside, to);
-    try retag_files(m);
+    for (Client@ c in Client) {
+        if (try c.savemon != m.num) { continue; }
+        if (try c.savetag == a) { try c.savetag = b; }
+        else if (try c.savetag == b) { try c.savetag = a; }
+    }
+    session_dirty = true;
 }
 
 // Forget saved windows that are not here any more.

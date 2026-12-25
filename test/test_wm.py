@@ -87,6 +87,26 @@ def session(d):
     eq({k: v[:2] for k, v in have.items()}, {k: v[:2] for k, v in want.items()}, 'workspaces'); eq(have['f'], want['f'], 'the floating window')
     eq([c['title'] for c in d.rq('clients/list')['clients']], order, 'the order')
 
+@test(args=['--persist'])
+def swap_saves(d):
+    """A multi-tag window can acquire a different leftmost tag after a swap."""
+    for _ in range(2):
+        d.rq('tag/create', select=False)
+    w = d.win('a')
+    d.rq('client/tag', window=hex(w.id), index=1, mode='add')
+    w.say(f'save {HERE / "win"} stay name=a')
+    def saved(tag):
+        return list(d.runtime.glob(f'*/{tag}/*.save'))
+    d.until(lambda: saved(1), what='window saved on first tag')
+    d.key('alt+e')  # swap first and last
+    d.until(lambda: saved(2), what='window saved on new leftmost tag')
+    eq([len(saved(i)) for i in (1, 2, 3)], [0, 1, 0])
+    d.rq('tag/create', index=1, select=False)
+    d.until(lambda: saved(3) and 'tags=12' in saved(3)[0].read_text().splitlines(), what='tag inserted')
+    d.rq('tag/delete', index=2, force=True, select=False)
+    d.until(lambda: saved(3) and 'tags=4' in saved(3)[0].read_text().splitlines(), what='leftmost tag removed')
+    eq(len(saved('*')), 1)
+
 @test()
 def edit(d):
     """An edit is in effect without a restart; a broken one changes nothing."""
