@@ -207,7 +207,7 @@ class Desk:
         for f in sorted(s.runtime.rglob('*')):
             rel = str(f.relative_to(s.runtime))
             if rel.split('/')[0] in ('program', 'good') or rel.endswith(('.log', '.log.1', '.sock', '.tmp', 'pid')): continue
-            rel = re.sub(r'-\d+\.save', '-PID.save', rel)
+            rel = re.sub(r'(?:@\d+)?-\d+\.save', '-PID.save', rel)
             while rel in o: rel += '+'
             o[rel] = f.read_text(errors='replace').splitlines() if f.is_file() else 'dir'
         return o

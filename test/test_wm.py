@@ -148,6 +148,150 @@ def session_undocked(d):
     eq({c['title']: c['tags'] for c in d.rq('clients/list')['clients']}, {'both': 5, 'second': 2})
     eq(len(tags(d)), 3, 'only workspaces needed by the saved windows')
 
+def save_siblings(d):
+    app = d.win('one', 'sibling=two')
+    d.until(lambda: len(d.managed()) == 2, what='both windows managed')
+    for c in d.rq('clients/list')['clients']:
+        eq(c['pid'], app.p.pid)
+        w = d.d.create_resource_object('window', int(c['win'], 16))
+        command = f"{HERE / 'win'} stay name={c['title']}"
+        w.change_property(d.atom('_DWM_SAVE_ARGV'), Xatom.STRING, 8, command.encode())
+        w.set_wm_name('saved')
+    d.d.sync()
+    d.until(lambda: all(c['title'] == 'saved' for c in d.rq('clients/list')['clients']),
+            what='save requests processed')
+    return app
+
+@test(args=['--persist'])
+def session_upgrade(d):
+    """A live update must rewrite both siblings even if their save hashes are current."""
+    app = save_siblings(d)
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    d.until(lambda: len(files()) == 2, what='both commands saved')
+    # Recreate the single shared file and the missing migration fields of
+    # an older build. The two cached hashes survive the code change.
+    a, b = files()
+    a.rename(a.with_name(f'win-{app.p.pid}.save'))
+    b.unlink()
+    p = d.runtime / 'program'
+    for name in ('model', 'session', 'main'):
+        f = p / 'changeable' / f'{name}.cbang'
+        text = f.read_text().replace('save_by_window', 'new_save_by_window')
+        f.write_text(text.replace('save_names_checked', 'new_save_names_checked'))
+    old = program(d)
+    subprocess.run(['cbang', 'apply', str(p)], env=d.env, check=True)
+    eq(program(d), old)
+    d.until(lambda: len(files()) == 2, 2, 'both files rewritten without client changes')
+    eq(sorted(f.read_text().splitlines()[0].split('name=')[-1] for f in files()), ['one', 'two'])
+
+@test(args=['--persist'])
+def session_siblings(d):
+    """Two windows from one process can request separate restores on the same tag."""
+    save_siblings(d)
+    eq(d.quit(), 0)
+    eq(len(list(d.runtime.glob('*/*/*.save'))), 2, 'one file per window')
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both windows restored')
+    eq(sorted(c['title'] for c in d.rq('clients/list')['clients']), ['one', 'two'])
+
+@test(args=['--persist'])
+def session_sibling_clear(d):
+    """Clearing one sibling's save leaves the other's command intact."""
+    app = save_siblings(d)
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    d.until(lambda: len(files()) == 2, what='both saved')
+    w = d.d.create_resource_object('window', app.id)
+    w.delete_property(d.atom('_DWM_SAVE_ARGV'))
+    d.d.sync()
+    d.until(lambda: len(files()) == 1, what='one remaining save')
+    eq(d.quit(), 0)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='remaining sibling restored')
+    eq(d.rq('clients/list')['clients'][0]['title'], 'two')
+
+@test(args=['--persist'])
+def session_existing_siblings(d):
+    """Match surviving windows by identity, even when the file and X orders differ."""
+    eq(d.quit(), 0)
+    app = d.win('one', 'sibling=two', managed=False)
+    d.until(lambda: len(d.root.query_tree().children) == 2, what='two surviving windows')
+    folder = d.runtime / '0x0+960+600/1'
+    folder.mkdir(parents=True, exist_ok=True)
+    expected = {}
+    windows = {}
+    for i, w in enumerate(d.root.query_tree().children):
+        x = 60 + 420 * i
+        expected[w.id] = (x, 85, 300, 200)
+        path = folder / f'win@{w.id}-{app.p.pid}.save'
+        windows[path] = w
+        path.write_text(f"{HERE / 'win'} stay name=untitled\nisfloating=1\nx={x}\ny=85\nw=300\nh=200\n")
+    windows[next(folder.glob('*.save'))].configure(stack_mode=X.Above)
+    d.d.sync()
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both managed')
+    eq(set(d.managed()), set(expected))
+    d.until(lambda: {wid: d.geometry(wid)[:4] for wid in expected} == expected,
+            what='each surviving window in its own place')
+
+@test(args=['--persist'])
+def session_legacy(d):
+    """Take over an old program-pid file without leaving a second launch record."""
+    app = d.win('app')
+    app.say(f'save {HERE / "win"} stay name=app')
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    path = d.until(files, what='app saved')[0]
+    legacy = path.with_name(f'win-{app.p.pid}.save')
+    path.rename(legacy)
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    d.until(lambda: files() == [path], what='one migrated file')
+    eq(d.quit(), 0)
+    path.rename(legacy)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='legacy session restored')
+    eq(d.rq('clients/list')['clients'][0]['title'], 'app')
+
+def tile_dialog(d, *opts):
+    dialog = d.win('dialog', *opts, 'size=300x200', 'at=100,100')
+    wait_geometry(d, dialog, (100, 100, 300, 200, 1, True))
+    d.click(150, 150, 2, 'alt')
+    d.until(lambda: not client(d, 'dialog')['floating'], what='dialog tiled')
+    d.until(lambda: d.geometry(dialog.id)[2] == d.width // 2 - 2, what='dialog in its column')
+    return dialog
+
+@test()
+def restart_tiled_transient(d):
+    """A transient tiled by hand stays beside its owner across handover."""
+    owner = d.win('owner')
+    dialog = tile_dialog(d, f'transient={owner.id}')
+    before = [d.geometry(w.id) for w in (owner, dialog)]
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(client(d, 'dialog')['floating'], False)
+    eq([d.geometry(w.id) for w in (owner, dialog)], before)
+
+@test(args=['--persist'])
+def session_tiled_dialog(d):
+    """An application's dialog type must not undo saved tiling on relaunch."""
+    owner = d.win('owner')
+    dialog = tile_dialog(d, 'dialog')
+    before = {w.name: d.geometry(w.id) for w in (owner, dialog)}
+    owner.say(f'save {HERE / "win"} stay name=owner')
+    dialog.say(f'save {HERE / "win"} stay name=dialog dialog')
+    d.until(lambda: len(list(d.runtime.glob('*/*/*.save'))) == 2, what='both saved')
+    eq(d.quit(), 0)
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both restored')
+    clients = d.rq('clients/list')['clients']
+    eq([c['title'] for c in clients if c['floating']], [])
+    d.until(lambda: {c['title']: d.geometry(int(c['win'], 16)) for c in clients} == before,
+            what='both returned to their columns')
+
 @test(args=['--persist'])
 def swap_saves(d):
     """A multi-tag window can acquire a different leftmost tag after a swap."""

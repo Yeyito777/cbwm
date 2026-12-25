@@ -198,7 +198,7 @@ void told_property(Told what, Client@ c, int at, bool ok) {
         }
     } else if (what == P_TYPE) {
         try c.nettype = first;
-        if (here) { try apply_type(c); }
+        if (here) { try apply_type(c, false); }
     } else if (what == P_PID) {
         try c.netpid = first;
         if (first > 0) { try c.pid = first; }
@@ -274,8 +274,8 @@ void apply_size_hints(Client@ c) {
     try c.fixed = c.maxw != 0 && c.maxh != 0 && c.maxw == c.minw && c.maxh == c.minh;
 }
 
-void apply_type(Client@ c) {
-    if (try c.nettype == A_NET_DIALOG) { try c.floating = true; }
+void apply_type(Client@ c, bool restored) {
+    if (!restored && try c.nettype == A_NET_DIALOG) { try c.floating = true; }
     if (try c.netstate == A_NET_FULLSCREEN) { try set_fullscreen(c, true); }
 }
 
@@ -338,8 +338,9 @@ void manage(Client@ c) {
     try set_border_width(c.win, c.bw);
     try set_border(c, NAVY);
     try send_configure(c);
-    if (try (c.transient != 0 || c.fixed)) { try c.floating = true; }
-    try apply_type(c);
+    // The user may have tiled a resizable dialog before saving it.
+    if (try (c.fixed || (r < 0 && c.transient != 0))) { try c.floating = true; }
+    try apply_type(c, r >= 0);
     bool requested_focus = try c.urgent;
     try apply_hints(c);
     try set_attribute(c.win, CW_EVENTS, EV_ENTER | EV_FOCUS | EV_PROPERTY | EV_STRUCTURE);
