@@ -359,6 +359,7 @@ void manage(Client@ c) {
         try arrange(c.mon);
         try map_window(c.win);
         if (try c.widget) { try raise(c.win); }
+        if (try c.nofocusmanage) { try ignore_crossings(); }  // the map can put it under a still pointer
     } else {
         if (try c.mon == selmon && try selmon.sel != null) { try unfocus(selmon.sel, false); }
         try c.mon.sel = c;

@@ -489,6 +489,25 @@ script('transport'); script('placement_capacity'); script('placement_errors', '-
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
 @test()
+def placement_under_pointer(d):
+    """The map itself must not count as pointing at a new background window."""
+    w = d.win('typing')
+    d.move(200, 200)
+    d.until(lambda: d.focused() == 'typing', 2, 'focus before placement')
+    p = d.rq('placement/prepare', monitor=0, index=0, follow=False)
+    new = d.agent('background', 'test', 'dialog', 'at=100,100', 'size=300x200',
+                  DWM_PLACEMENT_TOKEN=p['placementToken'])
+    d.until(lambda: getattr(d.root.query_pointer().child, 'id', None) == new.id, 2, 'dialog under the pointer')
+    new.say('title mapped')
+    d.until(lambda: client(d, 'background')['title'] == 'mapped', 2, 'map events processed')
+    eq(d.focused(), 'typing', 'keyboard focus after map')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], w.id)
+    eq(d.rq('monitors/list')['monitors'][0]['selectedClient'], hex(w.id))
+    d.move(600, 300)
+    d.move(200, 200)
+    d.until(lambda: d.focused() == 'background', 2, 'real pointer entry')
+
+@test()
 def placement_recovery(d):
     """Canceled and expired placements stay that way when the C! process is replaced."""
     def checkpoint():
