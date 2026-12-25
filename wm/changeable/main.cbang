@@ -223,23 +223,29 @@ Monitor@ new_monitor() {
     return m;
 }
 
-bool has_fullscreen(Client@ stack) {
-    for (Client@ c = stack; c != null; c = try c.snext) {
-        if (try (c.fullscreen && visible(c) && focusable(c))) { return true; }
+// Unplugging can bring several workspaces into view together. A tile
+// under a fullscreen window cannot take focus until that window moves.
+// Keep the order of the tiles and of the dialogs above fullscreen.
+void lower_covered_tiles(Monitor@ m) {
+    if (!(try tiled(m))) { return; }
+    Client@ last = null;
+    for (Client@ c = try m.stack; c != null; c = try c.snext) {
+        if (try (c.fullscreen && visible(c) && focusable(c))) { last = c; }
     }
-    return false;
-}
-
-// Keep a fullscreen window and its dialogs together, above incoming tiles.
-Client@ join_stacks(Client@ incoming, Client@ here) {
-    if (incoming == null) { return here; }
-    if (try has_fullscreen(here) && !(try has_fullscreen(incoming))) {
-        Client@ swap = here; here = incoming; incoming = swap;
+    if (last == null) { return; }
+    Client@ before = null;
+    Client@ tail = last;
+    Client@ c = try m.stack;
+    while (c != last) {
+        Client@ next = try c.snext;
+        if (try (!c.floating && visible(c))) {
+            if (before == null) { try m.stack = next; } else { try before.snext = next; }
+            try c.snext = tail.snext;
+            try tail.snext = c;
+            tail = c;
+        } else { before = c; }
+        c = next;
     }
-    Client@ tail = incoming;
-    while (try tail.snext != null) { tail = try tail.snext; }
-    try tail.snext = here;
-    return incoming;
 }
 
 // Make the monitors what the X server says. True if anything changed.
@@ -283,7 +289,13 @@ bool update_monitors() {
             if (try c.tags == 0) { try c.tags = 1; }
             try attach(c);
         }
-        try mons.stack = join_stacks(m.stack, mons.stack);
+        // Keep the focus order independent of the order of the tiles.
+        Client@ tail = try m.stack;
+        if (tail != null) {
+            while (try tail.snext != null) { tail = try tail.snext; }
+            try tail.snext = mons.stack;
+            try mons.stack = m.stack;
+        }
         if (try m.barwin != 0) { try destroy_window(m.barwin); }
         if (selmon == m) { selmon = mons; }
         if (motion_on == m) { motion_on = null; }
@@ -291,7 +303,7 @@ bool update_monitors() {
         try free m;
         m = after;
     }
-    if (removed) { try tidy_tags(mons); }
+    if (removed) { try tidy_tags(mons); try lower_covered_tiles(mons); }
     if (!alive(selmon)) { selmon = mons; }
     return dirty;
 }

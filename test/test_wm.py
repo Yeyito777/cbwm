@@ -893,6 +893,24 @@ def fullscreen_unplug_dialog(d):
     d.drop('dialog')
     d.until(lambda: d.focused() == 'movie', 2, 'focus returns to movie')
 
+@test(screens=('1500x500',), xinerama=False)
+def fullscreen_unplug_tags(d):
+    """The movie and the active tile end up on the same workspace after unplug."""
+    split_screen(d)
+    d.move(1100, 200)
+    d.rq('tag/view', monitor=1, index=0)
+    movie = d.win('movie', 'fullscreen')
+    wait_geometry(d, movie, (800, 0, 700, 450, 0, True))
+    d.rq('tag/create', monitor=1)
+    d.win('tiled')
+    eq(client(d, 'tiled')['tags'], 2)
+    d.until(lambda: d.focused() == 'tiled', what='second workspace focused')
+    unplug_second(d)
+    wait_geometry(d, movie, (0, 0, 800, 500, 0, True))
+    eq(client(d, 'tiled')['tags'], 1)
+    eq(d.state()['stacking'][-1], 'movie')
+    d.until(lambda: d.focused() == 'movie', 2, 'focus on visible fullscreen window')
+
 @test(screens=('800x950',), xinerama=False)
 def fullscreen_pointer(d):
     """The pointer may be over the top of a fullscreen window where the bar usually is."""
