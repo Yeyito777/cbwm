@@ -67,16 +67,16 @@ void config() {
     try key(ALT | SHIFT, ',', DO_SEND_TO_MONITOR, -1, "");
     try key(ALT | SHIFT, '.', DO_SEND_TO_MONITOR, 1, "");
 
-    try key(SUPER, 'l', DO_RUN, 0, "maim -s | xclip -selection clipboard -t image/png");
-    try key(SUPER, 'k', DO_RUN, 0, "xcolor | tr -d '\n' | xclip -selection clipboard");
+    try key(SUPER, 's', DO_RUN, 0, "~/.local/bin/cbshot");
+    try key(SUPER, 'd', DO_RUN, 0, "xcolor | tr -d '\n' | xclip -selection clipboard");
     try key(SUPER, 'v', DO_RUN, 0, "clipmenu -vi -c -t 80");
-    try key(SUPER, 'h', DO_RUN, 0, "dmenu-passwords");
-    try key(SUPER, 'f', DO_RUN, 0, "dmenu-timer");
-    try key(SUPER, 'd', DO_RUN, 0, "dmenu-stopwatch");
+    try key(SUPER, 'j', DO_RUN, 0, "dmenu-passwords");
+    try key(SUPER, 't', DO_RUN, 0, "dmenu-timer");
+    try key(SUPER, 'k', DO_RUN, 0, "dmenu-stopwatch");
     try key(SUPER, 'p', DO_RUN, 0, "dmenu-power");
-    try key(SUPER, 's', DO_RUN, 0, "dmenu-audio");
-    try key(SUPER, ';', DO_RUN, 0, "quickrec start");
-    try key(SUPER, 'j', DO_RUN, 0, "~/Workspace/system-programs/draw/draw");
+    try key(SUPER, 'l', DO_RUN, 0, "dmenu-audio");
+    try key(SUPER, 'r', DO_RUN, 0, "quickrec start");
+    try key(SUPER, 'f', DO_RUN, 0, "~/Workspace/system-programs/draw/draw");
     try key(SUPER, 'm', DO_RUN, 0, "~/.local/bin/measure");
     try key(0, XK_VOLUME_UP, DO_RUN, 0, "amixer set Master 5%+");
     try key(0, XK_VOLUME_DOWN, DO_RUN, 0, "amixer set Master 5%-");
