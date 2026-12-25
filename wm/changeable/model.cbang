@@ -83,6 +83,7 @@ struct Client {
     byte ptoken[40];
 
     int savetag; int savemon; int savepid; // where its save file is
+    bool save_by_window;
     long savehash;                         // what is in it
     int restoretile; int restorestack;     // -1: not from a session
 }

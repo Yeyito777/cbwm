@@ -149,6 +149,46 @@ def session_undocked(d):
     eq(len(tags(d)), 3, 'only workspaces needed by the saved windows')
 
 @test(args=['--persist'])
+def session_siblings(d):
+    """Two windows from one process can request separate restores on the same tag."""
+    app = d.win('one', 'sibling=two')
+    d.until(lambda: len(d.managed()) == 2, what='both windows managed')
+    for c in d.rq('clients/list')['clients']:
+        eq(c['pid'], app.p.pid)
+        w = d.d.create_resource_object('window', int(c['win'], 16))
+        command = f"{HERE / 'win'} stay name={c['title']}"
+        w.change_property(d.atom('_DWM_SAVE_ARGV'), Xatom.STRING, 8, command.encode())
+        w.set_wm_name('saved')
+    d.d.sync()
+    d.until(lambda: all(c['title'] == 'saved' for c in d.rq('clients/list')['clients']),
+            what='save requests processed')
+    eq(d.quit(), 0)
+    eq(len(list(d.runtime.glob('*/*/*.save'))), 2, 'one file per window')
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both windows restored')
+    eq(sorted(c['title'] for c in d.rq('clients/list')['clients']), ['one', 'two'])
+
+@test(args=['--persist'])
+def session_legacy(d):
+    """Take over an old program-pid file without leaving a second launch record."""
+    app = d.win('app')
+    app.say(f'save {HERE / "win"} stay name=app')
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    path = d.until(files, what='app saved')[0]
+    legacy = path.with_name(f'win-{app.p.pid}.save')
+    path.rename(legacy)
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    d.until(lambda: files() == [path], what='one migrated file')
+    eq(d.quit(), 0)
+    path.rename(legacy)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='legacy session restored')
+    eq(d.rq('clients/list')['clients'][0]['title'], 'app')
+
+@test(args=['--persist'])
 def swap_saves(d):
     """A multi-tag window can acquire a different leftmost tag after a swap."""
     for _ in range(2):

@@ -1,6 +1,6 @@
 /* A window for the tests: made as the arguments say, changed by lines on stdin.
  *
- * win [name=N] [title=T] [class=C] [size=WxH] [at=X,Y] [min=WxH] [max=WxH] [inc=WxH]
+ * win [name=N] [sibling=N] [title=T] [class=C] [size=WxH] [at=X,Y] [min=WxH] [max=WxH] [inc=WxH]
  *     [base=WxH] [aspect=A/B-C/D] [transient=ID] [colour=RRGGBB] [dialog] [stubborn] [noinput]
  *     [stay]: live on without a stdin [takefocus] [activate] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
  *     [startedby=PID]: of a cbang program that had waited to be used
@@ -126,6 +126,11 @@ main(int n, char **v)
 	}
 	Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
 	XMapWindow(d, w);
+	if ((s = opt(n, v, "sibling"))) {
+		Window other = XCreateSimpleWindow(d, root, x, y, ww, hh, b, 0, a.background_pixel);
+		XStoreName(d, other, s);
+		XMapWindow(d, other);
+	}
 	if (opt(n, v, "activate"))
 		message(active, 1, 0, 0, 0);
 	XFlush(d);
