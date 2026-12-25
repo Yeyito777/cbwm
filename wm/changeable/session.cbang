@@ -73,6 +73,16 @@ void forget_saved(Client@ c) {
     try c.savemon = -1;
 }
 
+// Save paths include the screen geometry. Retire the old files while we can
+// still find them, even for a window whose move has not yet been saved.
+void forget_monitor_saves(Monitor@ m) {
+    if (!persist) { return; }
+    for (Client@ c in Client) {
+        if (try (c.managed && c.savemon == m.num)) { try forget_saved(c); }
+    }
+    session_dirty = true;
+}
+
 void save(Client@ c) { session_dirty = true; }
 
 void save_now(Client@ c) {

@@ -392,6 +392,39 @@ def fullscreen_save(d):
         saved = d.until(saved_fullscreen, what='saved fullscreen window')
         eq((int(saved['isfloating']), tuple(int(saved[k]) for k in 'xywh')), (bool(opts), before), name)
 
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def monitor_saves(d):
+    """When a screen changes its geometry or disappears, no stale launch files remain."""
+    saves = lambda: sorted(str(p.relative_to(d.runtime)) for p in d.runtime.glob('*/*/*.save'))
+    a = d.win('a')
+    a.say(f'save {HERE / "win"} stay name=a')
+    d.until(lambda: len(saves()) == 1, what='first window saved')
+    split_screen(d)
+    d.until(lambda: any(p.startswith('0x0+800+500/') for p in saves()), what='saved at new geometry')
+    eq(len(saves()), 1, 'after resizing')
+    d.rq('tag/view', monitor=1, index=0)
+    b = d.win('b')
+    b.say(f'save {HERE / "win"} stay name=b')
+    d.until(lambda: len(saves()) == 2, what='second window saved')
+    unplug_second(d)
+    d.until(lambda: sum(p.startswith('0x0+800+500/') for p in saves()) == 2, what='both now on first screen')
+    eq(len(saves()), 2, 'after unplugging')
+
+def unplug_second(d):
+    subprocess.run(['xrandr', '--delmonitor', 'B'], env=d.env, capture_output=True, check=True)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 1, what='monitor unplugged')
+
+@test(screens=('1500x500',), xinerama=False)
+def monitor_widget(d):
+    """A widget moved by unplugging remains on every workspace of its new monitor."""
+    split_screen(d)
+    d.rq('tag/create', monitor=0)
+    d.rq('tag/view', monitor=1, index=0)
+    d.win('widget', 'widget')
+    unplug_second(d)
+    eq(client(d, 'widget')['tags'], 3)
+    eq(client(d, 'widget')['visible'], True)
+
 # --- the control socket: scripts that began as dwm's -------------------------------------
 
 def script(name, *more, screens=('960x600',)):

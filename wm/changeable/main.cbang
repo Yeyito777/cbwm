@@ -237,6 +237,7 @@ bool update_monitors() {
         }
         if (fresh || try (screen_at[i][0] != m.mx || screen_at[i][1] != m.my || screen_at[i][2] != m.mw || screen_at[i][3] != m.mh)) {
             dirty = true;
+            if (!fresh) { try forget_monitor_saves(m); }
             try m.num = i;
             try m.mx = screen_at[i][0]; try m.my = screen_at[i][1]; try m.mw = screen_at[i][2]; try m.mh = screen_at[i][3];
             try m.wx = m.mx; try m.ww = m.mw;
@@ -249,12 +250,13 @@ bool update_monitors() {
     while (m != null) {                       // unplugged: its windows go to the first one
         Monitor@ after = try m.next;
         dirty = true;
+        try forget_monitor_saves(m);
         while (try m.clients != null) {
             Client@ c = try m.clients;
             try detach(c);
             try detach_stack(c);
             try c.mon = mons;
-            try c.tags = c.tags & tag_mask(mons);
+            try c.tags = c.widget ? tag_mask(mons) : (c.tags & tag_mask(mons));
             if (try c.tags == 0) { try c.tags = 1; }
             try attach(c);
             try attach_stack(c);
