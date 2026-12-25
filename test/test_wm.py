@@ -242,6 +242,80 @@ def screens(d):
     x('--delmonitor', 'B'); eq({c['title']: c['monitor'] for c in d.rq('clients/list')['clients']}, {'a': 0, 'b': 0, 'f': 0}); d.key('alt+j'); settle(d)
     x('--setmonitor', 'B', '700/200x450/120+800+0', 'none'); eq(len(d.rq('monitors/list')['monitors']), 2); d.key('alt+shift+period'); settle(d); eq(sum(c['monitor'] for c in d.rq('clients/list')['clients']), 1)
 
+# --- fullscreen ----------------------------------------------------------------------
+
+@test()
+def fullscreen_request(d):
+    """A fullscreen client can request another size without actually leaving fullscreen."""
+    w = d.win('f', 'dialog', 'at=100,80', 'size=310x210')
+    before = d.geometry(w.id)
+    w.say('full 1')
+    w.say('configure 50 60 400 300')
+    w.say('title resized')
+    d.until(lambda: client(d, 'f')['title'] == 'resized', what='configure request processed')
+    eq(d.geometry(w.id), (0, 0, d.width, d.height, 0, True))
+    w.say('full 0')
+    d.until(lambda: not client(d, 'f')['fullscreen'], what='left fullscreen')
+    eq(d.geometry(w.id), before)
+
+@test()
+def fullscreen_dialog(d):
+    """Dialogs and fixed-size windows that start fullscreen should still float afterwards."""
+    for name, opts in [('dialog', ['dialog']), ('fixed', ['min=310x210', 'max=310x210'])]:
+        w = d.win(name, *opts, 'fullscreen', 'at=100,80', 'size=310x210')
+        eq(d.geometry(w.id), (0, 0, d.width, d.height, 0, True))
+        w.say('full 0')
+        d.until(lambda: not client(d, name)['fullscreen'], what='left fullscreen')
+        eq((client(d, name)['floating'], d.geometry(w.id)), (True, (100, 80, 310, 210, 1, True)), name)
+
+def split_screen(d):
+    for name, where, output in [('A', '800/200x500/120+0+0', 'default'), ('B', '700/200x450/120+800+0', 'none')]:
+        subprocess.run(['xrandr', '--setmonitor', name, where, output], env=d.env, capture_output=True, check=True)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 2, what='second monitor')
+    d.rq('tag/view', monitor=0, index=0)
+
+@test(screens=('1500x500',), xinerama=False)
+def fullscreen_send(d):
+    """Sending a fullscreen window moves it to the destination screen."""
+    split_screen(d)
+    w = d.win('f', 'fullscreen')
+    eq(d.geometry(w.id), (0, 0, 800, 500, 0, True))
+    d.key('alt+shift+period')
+    d.until(lambda: client(d, 'f')['monitor'] == 1, what='moved to second monitor')
+    d.until(lambda: d.geometry(w.id) == (800, 0, 700, 450, 0, True), what='covers second monitor')
+    w.say('title moved')
+    d.until(lambda: client(d, 'f')['title'] == 'moved', what='crossings processed')
+    eq(d.focused(), 'f')
+
+@test(screens=('1500x500',), xinerama=False)
+def fullscreen_hotplug(d):
+    """A screen change must preserve the size and position to return to."""
+    w = d.win('f', 'dialog', 'at=100,80', 'size=310x210')
+    before = d.geometry(w.id)
+    w.say('full 1')
+    d.until(lambda: client(d, 'f')['fullscreen'], what='entered fullscreen')
+    split_screen(d)
+    eq(d.geometry(w.id), (0, 0, 800, 500, 0, True))
+    w.say('full 0')
+    d.until(lambda: not client(d, 'f')['fullscreen'], what='left fullscreen')
+    eq(d.geometry(w.id), before)
+
+@test(args=['--persist'])
+def fullscreen_save(d):
+    """A saved session needs the window's place and layout before it went fullscreen."""
+    for name, opts in [('float', ['dialog', 'at=110,80', 'size=300x200']), ('tile', [])]:
+        w = d.win(name, *opts)
+        before = d.geometry(w.id)[:4]
+        w.say(f'save {HERE / "win"} stay name={name}')
+        w.say('full 1')
+        def saved_fullscreen():
+            for path in d.runtime.glob('*/*/*.save'):
+                command, *fields = path.read_text().splitlines()
+                if command.endswith(f'name={name}') and 'isfullscreen=1' in fields:
+                    return dict(field.split('=') for field in fields)
+        saved = d.until(saved_fullscreen, what='saved fullscreen window')
+        eq((int(saved['isfloating']), tuple(int(saved[k]) for k in 'xywh')), (bool(opts), before), name)
+
 # --- the control socket: scripts that began as dwm's -------------------------------------
 
 def script(name, *more, screens=('960x600',)):

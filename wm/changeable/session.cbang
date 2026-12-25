@@ -93,9 +93,11 @@ void save_now(Client@ c) {
     try d_line("tile_pos", tile);
     try d_line("stack_pos", stack);
     try d_line("tags", c.tags);
-    try d_line("isfloating", c.floating ? 1 : 0);
-    try d_line("isfullscreen", c.fullscreen ? 1 : 0);
-    try d_line("x", c.x); try d_line("y", c.y); try d_line("w", c.w); try d_line("h", c.h);
+    bool f = try c.fullscreen;
+    try d_line("isfloating", (f ? c.oldstate : c.floating) ? 1 : 0);
+    try d_line("isfullscreen", f ? 1 : 0);
+    try d_line("x", f ? c.oldx : c.x); try d_line("y", f ? c.oldy : c.y);
+    try d_line("w", f ? c.oldw : c.w); try d_line("h", f ? c.oldh : c.h);
     try d_line("focused", c == c.mon.sel ? 1 : 0);
     try d_line("mon", c.mon.num);
     long hash = 7L;

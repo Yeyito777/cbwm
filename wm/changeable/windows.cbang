@@ -269,8 +269,8 @@ void apply_size_hints(Client@ c) {
 }
 
 void apply_type(Client@ c) {
-    if (try c.netstate == A_NET_FULLSCREEN) { try set_fullscreen(c, true); }
     if (try c.nettype == A_NET_DIALOG) { try c.floating = true; }
+    if (try c.netstate == A_NET_FULLSCREEN) { try set_fullscreen(c, true); }
 }
 
 // The window its program was started from, if that is here.
@@ -304,7 +304,6 @@ void set_wm_state(Client@ c, int state) {
 // Take over a window that has said who it is.
 void manage(Client@ c) {
     try c.managed = true;
-    try c.oldx = c.x; try c.oldy = c.y; try c.oldw = c.w; try c.oldh = c.h;
     Client@ leader = try c.transient != 0 ? try find_client(try c.transient) : null;
     if (leader != null) { try c.mon = leader.mon; try c.tags = leader.tags; }
     else { try c.mon = selmon; try apply_rules(c); }
@@ -333,14 +332,11 @@ void manage(Client@ c) {
     try set_border_width(c.win, c.bw);
     try set_border(c, NAVY);
     try send_configure(c);
+    if (try (c.transient != 0 || c.fixed)) { try c.floating = true; }
     try apply_type(c);
     try apply_hints(c);
     try set_attribute(c.win, CW_EVENTS, EV_ENTER | EV_FOCUS | EV_PROPERTY | EV_STRUCTURE);
     try grab_buttons(c, false);
-    if (!(try c.floating)) {
-        try c.floating = c.transient != 0 || c.fixed;
-        try c.oldstate = c.floating;
-    }
     if (try c.floating) { try raise(c.win); }
     if (r >= 0) { try attach_restored(c, restores[r].tile, restores[r].stack); }
     else { try attach(c); try attach_stack(c); }

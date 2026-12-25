@@ -41,10 +41,10 @@ bool fit(Client@ c, int x, int y, int w, int h, bool interact) {
 }
 
 void resize_client(Client@ c, int x, int y, int w, int h) {
-    try c.oldx = c.x; try c.x = x;
-    try c.oldy = c.y; try c.y = y;
-    try c.oldw = c.w; try c.w = w;
-    try c.oldh = c.h; try c.h = h;
+    try c.x = x;
+    try c.y = y;
+    try c.w = w;
+    try c.h = h;
     try place_client(c);
     try send_configure(c);
 }
@@ -206,6 +206,8 @@ void set_fullscreen(Client@ c, bool on) {
     if (on && !(try c.fullscreen)) {
         try set_one(c.win, A_NET_STATE, A_ATOM, A_NET_FULLSCREEN);
         try c.fullscreen = true;
+        // Save once, even if the screen changes while this window is fullscreen.
+        try c.oldx = c.x; try c.oldy = c.y; try c.oldw = c.w; try c.oldh = c.h;
         try c.oldstate = c.floating;
         try c.oldbw = c.bw;
         try c.bw = 0;
@@ -219,8 +221,7 @@ void set_fullscreen(Client@ c, bool on) {
         try c.fullscreen = false;
         try c.floating = c.oldstate;
         try c.bw = c.oldbw;
-        try c.x = c.oldx; try c.y = c.oldy; try c.w = c.oldw; try c.h = c.oldh;
-        try resize_client(c, c.x, c.y, c.w, c.h);
+        try resize_client(c, c.oldx, c.oldy, c.oldw, c.oldh);
         try arrange(c.mon);
     }
     try save(c);

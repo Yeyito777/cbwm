@@ -216,6 +216,7 @@ void send_selected(int dir) {
     Monitor@ m = try neighbour(dir);
     if (locked != null || m == selmon || try selmon.sel == null) { return; }
     try send_to_monitor(selmon.sel, m);
-    selmon = m;
+    try switch_monitor(m);
     try focus(null);
+    try restack(m);
 }

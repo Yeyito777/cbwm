@@ -80,6 +80,11 @@ void send_to_monitor(Client@ c, Monitor@ m) {
     try detach(c);
     try detach_stack(c);
     try c.mon = m;
+    if (try c.fullscreen) {
+        try c.oldx += m.mx - from.mx;
+        try c.oldy += m.my - from.my;
+        try resize_client(c, m.mx, m.my, m.mw, m.mh);
+    }
     try c.tags = c.widget ? tag_mask(m) : view_of(m);
     try attach(c);
     try attach_stack(c);

@@ -138,13 +138,14 @@ void on_configure_request(int at) {
         if ((mask & 64) != 0) { try w32(xin[at + 1]); }
         return;
     }
-    if ((mask & 16) != 0) { try c.bw = c.fullscreen ? 0 : bw; return; }
+    if (try c.fullscreen) { try send_configure(c); return; }
+    if ((mask & 16) != 0) { try c.bw = bw; return; }
     Monitor@ m = try c.mon;
     if (!(try c.floating) && try tiled(m)) { try send_configure(c); return; }
-    if ((mask & 1) != 0) { try c.oldx = c.x; try c.x = m.mx + x; }
-    if ((mask & 2) != 0) { try c.oldy = c.y; try c.y = m.my + y; }
-    if ((mask & 4) != 0) { try c.oldw = c.w; try c.w = w; }
-    if ((mask & 8) != 0) { try c.oldh = c.h; try c.h = h; }
+    if ((mask & 1) != 0) { try c.x = m.mx + x; }
+    if ((mask & 2) != 0) { try c.y = m.my + y; }
+    if ((mask & 4) != 0) { try c.w = w; }
+    if ((mask & 8) != 0) { try c.h = h; }
     if (try (c.x + c.w > m.mx + m.mw && c.floating)) { try c.x = m.mx + (m.mw / 2 - full_w(c) / 2); }
     if (try (c.y + c.h > m.my + m.mh && c.floating)) { try c.y = m.my + (m.mh / 2 - full_h(c) / 2); }
     if ((mask & 3) != 0 && (mask & 12) == 0) { try send_configure(c); }
