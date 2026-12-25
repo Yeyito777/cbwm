@@ -501,6 +501,17 @@ def monitor_widget(d):
     eq(client(d, 'widget')['tags'], 3)
     eq(client(d, 'widget')['visible'], True)
 
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def monitor_restored_tags(d):
+    """A widget follows the extra workspaces restored for a familiar screen size."""
+    (d.runtime / '0x0+800+500/2').mkdir(parents=True)
+    d.win('widget', 'widget')
+    split_screen(d)
+    d.until(lambda: d.rq('monitors/list')['monitors'][0]['numTags'] == 2, what='restored second tag')
+    d.rq('tag/view', monitor=0, index=1)
+    eq(client(d, 'widget')['tags'], 3)
+    eq(client(d, 'widget')['visible'], True)
+
 @test(screens=('1500x500',), xinerama=False)
 def monitor_agent(d):
     """A migrated user window makes its destination workspace ordinary."""

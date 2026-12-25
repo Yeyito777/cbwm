@@ -203,6 +203,15 @@ void set_numtags(Monitor@ m, int n) {
         try m.numtags = i + 1;
         try m.tags[i].id = new_tag_id();
     }
+    // After a screen change the workspace list arrives after the windows have moved.
+    if (boot == RUNNING) {
+        for (Client@ c = try m.clients; c != null; c = try c.next) {
+            if (try c.widget) { try c.tags = tag_mask(m); }
+        }
+        try draw_bar(m);
+        session_dirty = true;
+        state_changed = true;
+    }
 }
 
 int free_restore() {
