@@ -366,7 +366,8 @@ void ipc_tag_client() {
     if (follow) {
         try switch_monitor(m);
         try view(c.tags & tag_mask(m));
-        if (try focusable(c)) { try focus(c); try restack(m); } else { try arrange(m); }
+        if (try focusable(c)) { try focus(c); }
+        try arrange(m);     // view() does nothing if this workspace was already selected
     } else {
         if (c == try m.sel && !(try visible(c))) {
             if (m == selmon) { try focus(null); }

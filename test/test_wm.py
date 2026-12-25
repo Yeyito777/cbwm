@@ -233,6 +233,20 @@ def show(d):
     t = d.rq('session/prepare', window=hex(d.windows['a'].id)); settle(d); eq(d.focused(), 'a'); d.rq('session/restore', restoreToken=t['restoreToken']); settle(d); eq(d.focused(), f)
 
 @test()
+def follow_visible(d):
+    """Following a hidden client onto the current tag must also put it on screen."""
+    w = d.win('a')
+    d.rq('tag/create')
+    d.win('b')
+    d.until(lambda: d.geometry(w.id)[0] < 0, what='first window hidden')
+    d.rq('client/tag', window=hex(w.id), index=1, follow=True)
+    d.until(lambda: d.focused() == 'a', what='followed window has focus')
+    w.say('title followed')
+    d.until(lambda: client(d, 'a')['title'] == 'followed', what='retag processed')
+    eq(d.geometry(w.id)[0:3:2], (d.width // 2, d.width // 2 - 2))
+    eq(d.geometry(d.windows['b'].id)[2], d.width // 2 - 2)
+
+@test()
 def restore_view(d):
     """The view saved by session/prepare follows logical tags through workspace edits."""
     target = d.win('target')
