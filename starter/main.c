@@ -804,7 +804,7 @@ main(int argc, char *argv[])
 	while (holder) {
 		int timeout = -1;
 
-		if (!saved && managing) {
+		if (!saved && managing && badstarts < 2) {
 			uint64_t lived = now() - holderstart;
 			timeout = lived >= 10000 ? 0 : (int)(10000 - lived);
 		}

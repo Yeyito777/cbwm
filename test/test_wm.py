@@ -143,6 +143,19 @@ def failing(d):
     d.win('b'); settle(d); eq(d.focused(), 'b'); d.key('alt+j'); settle(d); eq(d.focused(), 'a')
 
 @test()
+def recovery_idle(d):
+    """After two early crashes the starter should still sleep between requests."""
+    for _ in range(2):
+        old = program(d)
+        os.kill(old, signal.SIGKILL)
+        d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'it is back')
+    # Let the ten-second deadline for saving a good build pass.
+    time.sleep(10.2)
+    assert d.listening()
+    stat = pathlib.Path(f'/proc/{d.wm.pid}/stat')
+    d.until(lambda: stat.read_text().split()[2] == 'S', 1, 'the starter sleeps')
+
+@test()
 def broken_start(d):
     """A source that does not compile or crashes at start: the last one that worked is used."""
     d.win('a'); d.until(lambda: (d.runtime / 'good/changeable/main.cbang').exists(), 15, 'the source is remembered'); f = d.runtime / 'program/changeable/main.cbang'; f.write_text(f.read_text() + 'void broken( {')
