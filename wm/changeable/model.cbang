@@ -70,6 +70,7 @@ struct Client {
 
     Client@ next; Client@ snext; Monitor@ mon;
     int tags;
+    long closing_tag;        // workspace whose deletion asked this window to end
     int x; int y; int w; int h;
     int oldx; int oldy; int oldw; int oldh;
     int bw; int oldbw;

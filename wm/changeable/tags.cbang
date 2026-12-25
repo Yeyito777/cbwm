@@ -218,7 +218,10 @@ void delete_tag(Monitor@ m, int pos, int side) {
     try m.tags[pos].closing = true;
     int bit = 1 << pos;
     for (Client@ c = try m.clients; c != null; c = try c.next) {
-        if (try (c.tags == bit && !c.widget)) { try end_client(c); }
+        if (try (c.tags == bit && !c.widget)) {
+            try c.closing_tag = m.tags[pos].id;
+            try end_client(c);
+        }
     }
     Closing k;
     k.id = try m.tags[pos].id;
@@ -236,15 +239,23 @@ void step_closings() {
         Monitor@ m = mons;
         while (m != null && try tag_with(m, k.id) < 0) { m = try m.next; }
         bool done = m == null;
+        if (!done && try m.numtags == 1) {
+            // The last other workspace may have disappeared while we waited.
+            try m.tags[0].closing = false;
+            for (Client@ c in Client) { if (try c.closing_tag == k.id) { try c.closing_tag = 0L; } }
+            try tidy_tags(m);
+            done = true;
+        }
         if (!done) {
             int pos = try tag_with(m, k.id);
             int bit = 1 << pos;
+            // Never escalate to a window opened or moved here after the request.
             int left = 0;
-            for (Client@ c = try m.clients; c != null; c = try c.next) { if (try (c.tags == bit && !c.widget)) { left++; } }
+            for (Client@ c = try m.clients; c != null; c = try c.next) { if (try (c.tags == bit && c.closing_tag == k.id)) { left++; } }
             if (left > 0 && now < k.until) { try wake_in(k.until - now); }
             else if (left > 0 && !k.killed) {
                 for (Client@ c = try m.clients; c != null; c = try c.next) {
-                    if (try (c.tags == bit && !c.widget)) { try kill_client(c); }
+                    if (try (c.tags == bit && c.closing_tag == k.id)) { try kill_client(c); }
                 }
                 try closings[i].killed = true;
                 try closings[i].until = now + 1000L;

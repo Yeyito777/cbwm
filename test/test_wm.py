@@ -392,6 +392,38 @@ def hidden(d):
 
 # --- ending things -------------------------------------------------------------------
 
+def start_closing(d):
+    """Hold one test window open while the other confirms the deletion started."""
+    waiting = d.win('waiting')
+    os.kill(waiting.p.pid, signal.SIGSTOP)
+    marker = d.win('marker')
+    d.key('alt+d')
+    d.until(marker.gone, what='deletion started')
+    return waiting
+
+@test()
+def closing_last(d):
+    """A pristine workspace can disappear while its neighbour is still closing."""
+    d.agent('helper', 'temp')
+    eq(len(tags(d)), 2)
+    waiting = start_closing(d)
+    d.drop('helper')
+    os.kill(waiting.p.pid, signal.SIGCONT)
+    d.until(lambda: not d.managed(), what='last window closed')
+    eq(len(tags(d)), 1)
+    eq(tags(d)[0]['selected'], True)
+
+@test()
+def closing_late(d):
+    """A window opened after Alt+D was never asked to close."""
+    d.rq('tag/create')
+    waiting = start_closing(d)
+    fresh = d.win('fresh')
+    os.kill(waiting.p.pid, signal.SIGCONT)
+    d.until(lambda: len(tags(d)) == 1, 8, 'workspace removed')
+    eq(d.managed(), [fresh.id], 'new window survives')
+    eq(client(d, 'fresh')['visible'], True)
+
 @test()
 def delete(d):
     """Deleting a workspace ends its windows; one that hangs is killed; nothing waits."""
