@@ -751,16 +751,16 @@ static const char usage[] =
 	"cbwm log             what it wrote since it was started\n"
 	"cbwm status|errors|perf|dump [NAME ...]  as `cbang` does for the running program\n";
 
+#include "signals.h"
+
 int
 main(int argc, char *argv[])
 {
 	struct pollfd fds[3];
-	struct signalfd_siginfo sig;
 	char *handover, good[PATHMAX], from[PATHMAX], to[PATHMAX];
 	sigset_t mask;
 	int i, sigs, status, saved = 0;
 	ssize_t n;
-	pid_t pid;
 
 	if (argc > 1 && argv[1][0] != '-') {
 		if ((status = command(argc - 1, argv + 1)) < 0)
@@ -820,31 +820,7 @@ main(int argc, char *argv[])
 			serve();
 		if (fds[1].revents)
 			acceptclient();
-		while (read(sigs, &sig, sizeof sig) == sizeof sig) {
-			if (sig.ssi_signo == SIGCHLD) {
-				while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
-					if (pid == holder) {
-						if (client >= 0)
-							serve(); /* its last words */
-						if (reexec)
-							become();
-						holderended(status);
-					}
-			} else if (sig.ssi_signo == SIGUSR1) {
-				if (client >= 0 && !reexec)
-					end(begin('r'));
-				else
-					kill(holder, SIGTERM);
-				reexec = 1;
-			} else {
-				/* asked twice, or not listening yet: end it from here */
-				if (client >= 0 && !ending)
-					end(begin('t'));
-				else
-					finished = 1, kill(holder, SIGTERM);
-				ending = 1;
-			}
-		}
+		drain_signals(sigs);
 		flushout();
 		if (!saved && managing && badstarts < 2 && now() - holderstart >= 10000) {
 			/* ten seconds without falling over: remember this source */
