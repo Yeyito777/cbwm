@@ -165,18 +165,6 @@ Monitor@ neighbour(int dir) {
 void attach(Client@ c) { try c.next = c.mon.clients; try c.mon.clients = c; }
 void attach_stack(Client@ c) { try c.snext = c.mon.stack; try c.mon.stack = c; }
 
-// New windows go last in the layout (rightmost column), first in focus order.
-void attach_new(Client@ c) {
-    Client@ last = try c.mon.clients;
-    if (last == null) { try c.mon.clients = c; }
-    else {
-        while (try last.next != null) { last = try last.next; }
-        try last.next = c;
-    }
-    try c.next = null;
-    try attach_stack(c);
-}
-
 void detach(Client@ c) {
     Client@ after = try c.next;
     if (try c.mon.clients == c) { try c.mon.clients = after; return; }

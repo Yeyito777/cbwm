@@ -343,7 +343,7 @@ void manage(Client@ c) {
     }
     if (try c.floating) { try raise(c.win); }
     if (r >= 0) { try attach_restored(c, restores[r].tile, restores[r].stack); }
-    else { try attach_new(c); }
+    else { try attach(c); try attach_stack(c); }
     if (try (!empty(c.aitoken) || !empty(c.ptoken))) { try arrange_hidden(m, c.tags); }
     try tidy_tags(m);
     try append_one(root, A_NET_CLIENTS, A_WINDOW, c.win);

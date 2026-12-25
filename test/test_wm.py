@@ -163,16 +163,6 @@ def first_start(d):
     eq(os.readlink(d.dir / 'home/.runtime/dwm'), 'cbwm'); assert (d.dir / 'home/.runtime/cbwm-backup/0x0+960+600/2').is_dir() and (d.runtime / 'program/changeable/main.cbang').exists()
     d.windows['old'] = None; d.windows.clear(); d.win('a'); d.key('alt+o'); settle(d); eq(len(tags(d)), 3); eq(d.quit(), 0)
 
-# --- layout --------------------------------------------------------------------------
-
-@test()
-def new_columns(d):
-    """New columns open on the right and receive focus."""
-    a, b, c = (d.win(name) for name in 'abc')
-    d.until(lambda: d.focused() == 'c', 2, 'new window has focus')
-    x, y, z = [d.geometry(w.id)[0] for w in (a, b, c)]
-    assert 0 <= x < y < z < d.width, (x, y, z)
-
 # --- the keyboard lock ---------------------------------------------------------------
 
 @test()
