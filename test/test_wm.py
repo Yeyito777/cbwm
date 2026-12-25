@@ -489,6 +489,23 @@ script('transport'); script('placement_capacity'); script('placement_errors', '-
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
 @test()
+def placement_focus(d):
+    """A background placement on the visible workspace cannot become the last focused window."""
+    d.move(10, 5)
+    d.win('other')
+    d.win('typing')
+    d.until(lambda: d.focused() == 'typing', 2, 'foreground focus')
+    p = d.rq('placement/prepare', monitor=0, index=0, follow=False)
+    placed = d.agent('background', 'test', DWM_PLACEMENT_TOKEN=p['placementToken'])
+    eq(client(d, 'background')['placementToken'], p['placementToken'])
+    eq(d.focused(), 'typing', 'after placement')
+    d.drop('other')
+    eq(d.rq('monitors/list')['monitors'][0]['selectedClient'], client(d, 'typing')['win'], 'after unrelated close')
+    eq(d.focused(), 'typing', 'keyboard focus after unrelated close')
+    d.rq('client/focus', window=hex(placed.id))
+    d.until(lambda: d.focused() == 'background', 2, 'the placement can still be focused')
+
+@test()
 def placement_demotion(d):
     """An unrelated window makes a pending placement's workspace the user's to keep."""
     w = d.win('mine')
