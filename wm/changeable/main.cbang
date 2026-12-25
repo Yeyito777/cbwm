@@ -63,6 +63,7 @@ void look_after() {
     }
     if (A_STARTED_BY == 0 && !late_atom) { late_atom = true; try ask_atom("_CBANG_STARTED_BY", 18); }     // code applied to one that runs
     if (!(try same(font_name, font_open))) { try ask_font(); }
+    if (XKB != 0 && !watching_keyboard) { try watch_keyboard(); }
     if (keys_dirty) { try grab_keys(); }
     if (buttons_dirty) {
         buttons_dirty = false;

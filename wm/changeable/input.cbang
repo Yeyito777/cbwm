@@ -67,6 +67,18 @@ void grab_keys() {
     }
 }
 
+int xkb_event;
+bool watching_keyboard;
+
+// Replacing an XKB layout can send NewKeyboardNotify without a core MappingNotify.
+void watch_keyboard() {
+    watching_keyboard = true;
+    if (xkb_event == 0) { try ask_extension("XKEYBOARD", 2); }  // applied to a running program
+    // Select NewKeyboardNotify and MapNotify for keysyms and modifiers.
+    try request(XKB, 1, 4); try w16(0x100); try w16(3); try w16(0); try w16(3); try w16(6); try w16(6);
+    try ask_keyboard();
+}
+
 void ask_keyboard() {
     try request(101, 0, 2); try w8(keycode_min); try w8(keycode_max - keycode_min + 1); try w16(0);
     try ask(ASK_KEYMAP, 0, null);

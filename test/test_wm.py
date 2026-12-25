@@ -206,6 +206,25 @@ def bar_boundary(d):
     d.click(edge, 5, 2)
     d.until(marker.exists, what='terminal launched from status')
 
+@test()
+def keyboard_layout(d):
+    """Alt+j follows a replacement XKB map, including a switch back."""
+    first = d.win('first')
+    d.win('second')
+    for variant, target in (('dvorak', 'first'), ('', 'second')):
+        subprocess.run(['setxkbmap', '-layout', 'us', '-variant', variant], env=d.env, check=True)
+        keys = d.d.get_keyboard_mapping(8, 248)
+        code = next(i + 8 for i, row in enumerate(keys) if row[0] == ord('j'))
+        # Wait for a round trip through the WM after the mapping change.
+        title = variant or 'original'
+        first.say('title ' + title)
+        d.until(lambda: client(d, 'first')['title'] == title, what='new title')
+        d.hold('alt')
+        xtest.fake_input(d.d, X.KeyPress, code)
+        xtest.fake_input(d.d, X.KeyRelease, code)
+        d.release('alt')
+        d.until(lambda: d.focused() == target, 2, 'Alt+j on ' + title)
+
 # --- the keyboard lock ---------------------------------------------------------------
 
 @test()
