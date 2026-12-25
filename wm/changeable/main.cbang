@@ -266,7 +266,7 @@ bool update_monitors() {
         if (try m.barwin != 0) { try destroy_window(m.barwin); }
         if (selmon == m) { selmon = mons; }
         if (motion_on == m) { motion_on = null; }
-        try last.next = null;
+        try last.next = after;              // save paths still need the later monitors
         try free m;
         m = after;
     }

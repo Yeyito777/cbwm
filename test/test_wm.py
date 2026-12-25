@@ -462,6 +462,30 @@ def monitor_saves(d):
     d.until(lambda: sum(p.startswith('0x0+800+500/') for p in saves()) == 2, what='both now on first screen')
     eq(len(saves()), 2, 'after unplugging')
 
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def monitor_dock(d):
+    """Undock two monitors just as a saved window moves from the last to the first."""
+    for name, x, output in [('A', 0, 'default'), ('B', 500, 'none'), ('C', 1000, 'none')]:
+        subprocess.run(['xrandr', '--setmonitor', name, f'500/120x500/120+{x}+0', output],
+                       env=d.env, capture_output=True, check=True)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 3, what='three monitors')
+    d.rq('tag/view', monitor=2, index=0)
+    w = d.win('a')
+    w.say(f'save {HERE / "win"} stay name=a')
+    d.until(lambda: list(d.runtime.glob('1000x0+500+500/*/*.save')), what='saved on last monitor')
+    # Queue the move and both removals together, before the next session write.
+    pid = program(d)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        d.key('alt+shift+period')
+        for name in ('B', 'C'):
+            subprocess.run(['xrandr', '--delmonitor', name], env=d.env, capture_output=True, check=True)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 1, what='undocked')
+    d.until(lambda: list(d.runtime.glob('0x0+500+500/*/*.save')), what='saved on first monitor')
+    eq(len(list(d.runtime.glob('*/*/*.save'))), 1)
+
 def unplug_second(d):
     subprocess.run(['xrandr', '--delmonitor', 'B'], env=d.env, capture_output=True, check=True)
     d.until(lambda: len(d.rq('monitors/list')['monitors']) == 1, what='monitor unplugged')
