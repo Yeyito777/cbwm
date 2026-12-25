@@ -261,13 +261,13 @@ void told_session() {
                 continue;
             }
             if (size == 0) { continue; }
-            try restore_window(home != null ? home : selmon, tag - 1, path, data, size);
+            try restore_window(home, tag - 1, path, data, size);
         }
     }
 }
 
 void restore_window(Monitor@ m, int pos, const byte[] path, int data, int size) {
-    if (try m.numtags <= pos) { return; }
+    if (m != null && try m.numtags <= pos) { return; }
     byte command[4096]; byte name[32];
     page_len = try min_i(size, len(page)); page_at = 0;
     for (int i = 0; i < page_len; i++) { try page[i] = try sin[data + i]; }
@@ -284,7 +284,7 @@ void restore_window(Monitor@ m, int pos, const byte[] path, int data, int size) 
         int v = try next_int(0);
         if (try same(name, "tile_pos")) { try restores[r].tile = v; }
         if (try same(name, "stack_pos")) { try restores[r].stack = v; }
-        if (try same(name, "tags")) { try restores[r].tags = v & tag_mask(m); }
+        if (try same(name, "tags")) { try restores[r].tags = v; }
         if (try same(name, "isfloating")) { try restores[r].floating = v != 0; }
         if (try same(name, "isfullscreen")) { try restores[r].fullscreen = v != 0; }
         if (try same(name, "x")) { try restores[r].x = v; }
@@ -293,6 +293,13 @@ void restore_window(Monitor@ m, int pos, const byte[] path, int data, int size) 
         if (try same(name, "h")) { try restores[r].h = v; }
         try next_line();
     }
+    // A missing screen contributes only the workspaces its saved windows need.
+    if (m == null) {
+        m = selmon;
+        int needed = try highest_tag(try restores[r].tags) + 1;
+        if (try m.numtags < needed) { try set_numtags(m, needed); }
+    }
+    try restores[r].tags &= tag_mask(m);
     try restores[r].mon = m.num;
     byte file[2048];
     try put(file, runtime_dir); try cat(file, "/"); try cat(file, path);
