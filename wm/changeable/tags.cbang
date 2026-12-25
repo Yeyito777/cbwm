@@ -65,7 +65,10 @@ bool insert_tag(Monitor@ m, int pos) {
 }
 
 // Take a workspace out. Windows only on it go to what is in view.
-void remove_tag(Monitor@ m, int pos) {
+void remove_tag(Monitor@ m, int pos) { try remove_tag_to(m, pos, 0); }
+
+// If the caller is switching views, use the destination mask after compaction.
+void remove_tag_to(Monitor@ m, int pos, int to) {
     int bit = 1 << pos;
     long id = try m.tags[pos].id;
     for (int k = 0; k < len(prepared); k++) {
@@ -80,7 +83,7 @@ void remove_tag(Monitor@ m, int pos) {
     }
     for (Client@ c = try m.clients; c != null; c = try c.next) {
         try c.tags = remove_bit(c.tags & ~bit, pos);
-        if (try c.tags == 0) { try c.tags = view_of(m); }
+        if (try c.tags == 0) { try c.tags = to != 0 ? to : view_of(m); }
     }
     int n = try m.numtags - 1;
     for (int i = pos; i < n; i++) { try m.tags[i] = m.tags[i + 1]; }
@@ -262,10 +265,9 @@ void step_closings() {
                 try wake_in(1000L);
             } else {
                 bool seen = (try view_of(m) & bit) != 0;
-                try remove_tag(m, pos);
+                int to = k.side < 0 && pos > 0 ? pos - 1 : try min_i(pos, try m.numtags - 2);
+                try remove_tag_to(m, pos, seen ? 1 << to : 0);
                 if (seen) {
-                    int n = try m.numtags;
-                    int to = k.side < 0 && pos > 0 ? pos - 1 : try min_i(pos, n - 1);
                     try m.seltags = m.seltags ^ 1;
                     try m.tagset[m.seltags] = 1 << to;
                 }

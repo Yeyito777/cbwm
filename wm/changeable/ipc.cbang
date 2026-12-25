@@ -288,6 +288,7 @@ void ipc_create_tag() {
         pos = try min_i(pos, n);
     }
     bool show = try j_flag_or("select", true);
+    if (show && locked != null) { try refuse_plain("window lock is active"); return; }
     if (!(try insert_tag(m, pos))) { try refuse_plain("failed to create tag"); return; }
     if (show) { try switch_monitor(m); try view(1 << pos); }
     try arrange(m);
@@ -306,12 +307,15 @@ void ipc_delete_tag() {
     bool seen = (try view_of(m) & bit) != 0;
     if (try occupants(m, pos) > 0 && !(try j_flag_or("force", false))) { try refuse_plain("tag is not empty; pass force=true to delete it anyway"); return; }
     bool show = try j_flag_or("select", true);
-    try remove_tag(m, pos);
-    if (show || seen) {
+    if ((show || seen) && locked != null) { try refuse_plain("window lock is active"); return; }
+    int to = (show || seen) ? 1 << (pos > 0 ? pos - 1 : 0) : 0;
+    try remove_tag_to(m, pos, to);
+    if (to != 0) {
         try switch_monitor(m);
-        try view(1 << (pos > 0 ? pos - 1 : 0));
+        try view(to);
         try focus(null);
     }
+    try tidy_tags(m);
     try arrange(m);
     try ok_begin(); try r_raw("{\"action\":\"deleted\",\"monitor\":"); try r_int(m.num); try r_raw(",\"index\":"); try r_int(pos);
     try r_raw(",\"bit\":"); try r_int(bit); try r_raw(",\"numTags\":"); try r_int(m.numtags);

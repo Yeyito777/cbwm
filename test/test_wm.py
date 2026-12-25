@@ -233,6 +233,44 @@ def show(d):
     t = d.rq('session/prepare', window=hex(d.windows['a'].id)); settle(d); eq(d.focused(), 'a'); d.rq('session/restore', restoreToken=t['restoreToken']); settle(d); eq(d.focused(), f)
 
 @test()
+def delete_selected(d):
+    """Clients that lose their last tag accompany the view chosen by force deletion."""
+    d.rq('tag/create')
+    d.rq('tag/create')
+    w = d.win('a')
+    d.rq('tag/delete', index=2, force=True)
+    eq(client(d, 'a')['tags'], client(d, 'a')['selectedTags'])
+    d.until(lambda: d.focused() == 'a' and d.geometry(w.id)[0] == 0, what='still visible and focused')
+
+@test()
+def delete_into_agent(d):
+    """An unrelated client reassigned by forced deletion makes an agent tag ordinary."""
+    d.agent('helper', 'temp')
+    d.rq('tag/create', index=2)
+    d.win('user')
+    d.rq('tag/delete', index=2, force=True)
+    eq(tags(d)[1]['aiManaged'], False)
+    d.drop('helper')
+    d.drop('user')
+    eq(len(tags(d)), 2)
+
+@test(screens=('800x500', '700x450'))
+def lock_workspaces(d):
+    """Creating a workspace on another monitor must not move focus off a locked window."""
+    d.rq('tag/view', monitor=0, index=0)
+    d.win('locked')
+    d.key('alt+ctrl+space')
+    d.until(lambda: not d.ask('tag/view', monitor=0, index=0)['ok'], what='lock active')
+    create = d.ask('tag/create', monitor=1)
+    eq([m['focused'] for m in d.rq('monitors/list')['monitors']], [True, False])
+    eq(d.focused(), 'locked')
+    eq(create['ok'], False)
+    d.rq('tag/create', monitor=1, select=False)
+    eq(d.ask('tag/delete', monitor=1, index=1)['ok'], False)
+    d.rq('tag/delete', monitor=1, index=1, select=False)
+    eq(d.focused(), 'locked')
+
+@test()
 def follow_visible(d):
     """Following a hidden client onto the current tag must also put it on screen."""
     w = d.win('a')
@@ -431,10 +469,11 @@ def closing_last(d):
 def closing_late(d):
     """A window opened after Alt+D was never asked to close."""
     d.rq('tag/create')
+    d.rq('tag/create')
     waiting = start_closing(d)
     fresh = d.win('fresh')
     os.kill(waiting.p.pid, signal.SIGCONT)
-    d.until(lambda: len(tags(d)) == 1, 8, 'workspace removed')
+    d.until(lambda: len(tags(d)) == 2, 8, 'workspace removed')
     eq(d.managed(), [fresh.id], 'new window survives')
     eq(client(d, 'fresh')['visible'], True)
 
