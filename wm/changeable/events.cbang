@@ -256,6 +256,11 @@ void on_error(int at) {
 }
 
 void handle_x() {
+    // Recover an inherited bar's width before any crossing changes selmon.
+    // The other bars have no status until the next repaint.
+    if (boot == RUNNING && selmon != null && try (selmon.showbar && selmon.status_width == 0)) {
+        try selmon.status_width = status_span();
+    }
     int at = 0;
     if (!xready) { at = try greeting(); if (at == 0) { return; } }
     while (xin_len - at >= 32) {

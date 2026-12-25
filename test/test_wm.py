@@ -263,9 +263,7 @@ def first_start(d):
     eq(os.readlink(d.dir / 'home/.runtime/dwm'), 'cbwm'); assert (d.dir / 'home/.runtime/cbwm-backup/0x0+960+600/2').is_dir() and (d.runtime / 'program/changeable/main.cbang').exists()
     d.windows['old'] = None; d.windows.clear(); d.win('a'); d.key('alt+o'); settle(d); eq(len(tags(d)), 3); eq(d.quit(), 0)
 
-@test()
-def bar_boundary(d):
-    """Middle-clicking the last pixel of the title still zooms the window."""
+def bar_terminal(d):
     eq(d.quit(), 0)
     # The adjacent status binding launches a terminal. Use a stand-in.
     terminal = d.dir / 'st'
@@ -274,6 +272,42 @@ def bar_boundary(d):
     terminal.chmod(0o700)
     d.env['PATH'] = str(d.dir) + ':' + d.env['PATH']
     d.start()
+    return marker
+
+@test(screens=('1500x500',), xinerama=False)
+def bar_crossing(d):
+    """A click that crosses monitors acts on the bar visible before the crossing."""
+    marker = bar_terminal(d)
+    split_screen(d)
+    d.win('first')
+    d.win('second')
+    d.move(300, 5)
+    d.key('alt+period')
+    d.move(1100, 5)
+    d.until(lambda: d.focused() == 'root', what='empty monitor selected')
+    d.until(lambda: np.all(d.shot()[:12, 760:800] == 0x00050f), what='status moved away')
+    # Deliver the crossing and the click before the next bar repaint.
+    pid = program(d)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        stat = pathlib.Path(f'/proc/{pid}/stat')
+        d.until(lambda: stat.read_text().split()[2] == 'T', what='WM paused')
+        xtest.fake_input(d.d, X.MotionNotify, x=795, y=5)
+        xtest.fake_input(d.d, X.ButtonPress, 2)
+        xtest.fake_input(d.d, X.ButtonRelease, 2)
+        d.d.sync()
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    d.until(lambda: d.focused() == 'first' or marker.exists(), what='title click')
+    eq(marker.exists(), False, 'terminal launched on an inactive title')
+    eq(d.focused(), 'first')
+    d.click(795, 5, 2)
+    d.until(marker.exists, what='status available after repaint')
+
+@test()
+def bar_boundary(d):
+    """Middle-clicking the last pixel of the title still zooms the window."""
+    marker = bar_terminal(d)
     d.win('first')
     d.win('second')
     d.until(lambda: d.focused() == 'second', what='second focused')
