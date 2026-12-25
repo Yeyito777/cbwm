@@ -228,15 +228,14 @@ void told_property(Told what, Client@ c, int at, bool ok) {
 }
 
 void apply_hints(Client@ c) {
-    if (try c.nhints == 0) { return; }
-    int flags = try c.hints[0];
+    int flags = try c.nhints > 0 ? try c.hints[0] : 0;
     if ((flags & 256) != 0 && selmon != null && c == try selmon.sel) {
         try c.hints[0] = flags & ~256;      // it has the user's attention already
         try set_ints(c.win, A_WM_HINTS, A_WM_HINTS, c.hints, c.nhints);
     } else {
         try c.urgent = (flags & 256) != 0;
     }
-    if (!(try c.widget)) { try c.neverfocus = (flags & 1) != 0 && c.hints[1] == 0; }
+    if (!(try c.widget)) { try c.neverfocus = (flags & 1) != 0 && c.nhints >= 2 && c.hints[1] == 0; }
 }
 
 void set_urgent(Client@ c, bool urgent) {

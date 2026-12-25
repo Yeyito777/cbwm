@@ -73,7 +73,8 @@ void on_property(int win, int atom, bool deleted) {
     Client@ c = try find_any(win);
     int what = try question_for(atom);
     if (c == null || what < 0) { return; }
-    if (deleted && try c.managed && atom != A_SAVE_ARGV && atom != A_NET_NAME && atom != A_WM_NAME) { return; }
+    if (deleted && try c.managed && atom != A_SAVE_ARGV && atom != A_NET_NAME && atom != A_WM_NAME
+            && atom != A_WM_HINTS && atom != A_WM_PROTOCOLS) { return; }
     if (what == (int)P_TYPE) { try ask_about(c, P_STATE); }
     try ask_about(c, told_from(what));
 }
