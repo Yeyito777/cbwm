@@ -324,11 +324,22 @@ void restore_window(Monitor@ m, int pos, const byte[] path, int data, int size) 
     try put(file, runtime_dir); try cat(file, "/"); try cat(file, path);
     try file_op('u', file);
     // <program>@<window>-<pid>.save: after a crash of X alone the program can still be there
-    int dash = -1;
-    for (int i = 0; i < try text_len(path); i++) { if (try path[i] == '-') { dash = i; } }
+    int dash = -1; int marker = -1;
+    for (int i = 0; i < try text_len(path); i++) {
+        if (try path[i] == '@') { marker = i; }
+        if (try path[i] == '-') { dash = i; }
+    }
     page_len = copy(page, path); page_at = dash + 1;
     int pid = try next_int(0);
     try restores[r].used = true;
+    // Surviving siblings can have the same command and pid. The X server
+    // need not list them in the order their files were read.
+    if (pid > 1 && marker >= 0 && marker < dash) {
+        page_at = marker + 1;
+        int win = try next_int(0);
+        Client@ c = page_at == dash ? try find_any(win) : null;
+        if (c != null && try c.pid == pid) { try restores[r].win = win; return; }
+    }
     if (try program_here(pid)) { try restores[r].pid = pid; return; }
     try restores[r].id = r + 1;
     starting += 1;

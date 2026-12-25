@@ -196,6 +196,46 @@ def session_siblings(d):
     eq(sorted(c['title'] for c in d.rq('clients/list')['clients']), ['one', 'two'])
 
 @test(args=['--persist'])
+def session_sibling_clear(d):
+    """Clearing one sibling's save leaves the other's command intact."""
+    app = save_siblings(d)
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    d.until(lambda: len(files()) == 2, what='both saved')
+    w = d.d.create_resource_object('window', app.id)
+    w.delete_property(d.atom('_DWM_SAVE_ARGV'))
+    d.d.sync()
+    d.until(lambda: len(files()) == 1, what='one remaining save')
+    eq(d.quit(), 0)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='remaining sibling restored')
+    eq(d.rq('clients/list')['clients'][0]['title'], 'two')
+
+@test(args=['--persist'])
+def session_existing_siblings(d):
+    """Match surviving windows by identity, even when the file and X orders differ."""
+    eq(d.quit(), 0)
+    app = d.win('one', 'sibling=two', managed=False)
+    d.until(lambda: len(d.root.query_tree().children) == 2, what='two surviving windows')
+    folder = d.runtime / '0x0+960+600/1'
+    folder.mkdir(parents=True, exist_ok=True)
+    expected = {}
+    windows = {}
+    for i, w in enumerate(d.root.query_tree().children):
+        x = 60 + 420 * i
+        expected[w.id] = (x, 85, 300, 200)
+        path = folder / f'win@{w.id}-{app.p.pid}.save'
+        windows[path] = w
+        path.write_text(f"{HERE / 'win'} stay name=untitled\nisfloating=1\nx={x}\ny=85\nw=300\nh=200\n")
+    windows[next(folder.glob('*.save'))].configure(stack_mode=X.Above)
+    d.d.sync()
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both managed')
+    eq(set(d.managed()), set(expected))
+    d.until(lambda: {wid: d.geometry(wid)[:4] for wid in expected} == expected,
+            what='each surviving window in its own place')
+
+@test(args=['--persist'])
 def session_legacy(d):
     """Take over an old program-pid file without leaving a second launch record."""
     app = d.win('app')
