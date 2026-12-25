@@ -373,7 +373,9 @@ void manage(Client@ c) {
         try arrange(c.mon);
         try map_window(c.win);
         if (r >= 0 && try restores[r].fullscreen) { try set_fullscreen(c, true); }
-        try focus(null);
+        // During takeover let_in() restores the stack before giving focus.
+        // Focusing intermediate windows here would clear their urgency.
+        if (!settling) { try focus(null); }
     }
     if (requested_focus) { try request_activation(c); }
     if (r >= 0) { try restores[r].used = false; }
