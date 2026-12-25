@@ -232,6 +232,30 @@ def show(d):
     d.win('a'); d.key('alt+o'); d.win('b'); d.win('c'); settle(d); f = d.focused(); d.rq('client/show', window=hex(d.windows['b'].id), focus=False); settle(d); eq(d.focused(), f)
     t = d.rq('session/prepare', window=hex(d.windows['a'].id)); settle(d); eq(d.focused(), 'a'); d.rq('session/restore', restoreToken=t['restoreToken']); settle(d); eq(d.focused(), f)
 
+@test()
+def restore_view(d):
+    """The view saved by session/prepare follows logical tags through workspace edits."""
+    target = d.win('target')
+    d.rq('tag/create')
+    d.rq('tag/create')
+    d.win('home')
+    d.rq('tag/view', index=1, mode='add')
+    selected = lambda: {t['id'] for t in tags(d) if t['selected']}
+    home = selected()
+
+    for edit in ('insert', 'delete', 'swap'):
+        token = d.rq('session/prepare', window=hex(target.id))['restoreToken']
+        if edit == 'insert':
+            d.rq('tag/create', index=0, select=False)
+        elif edit == 'delete':
+            d.rq('tag/delete', index=0, select=False)
+        else:
+            d.key('alt+shift+e')
+            d.until(lambda: client(d, 'target')['tags'] == 2, what='swapped tags')
+        d.rq('session/restore', restoreToken=token)
+        eq(selected(), home, edit)
+        d.until(lambda: d.focused() == 'home', what='focus returned home')
+
 @test(screens=('1500x500',), xinerama=False)
 def screens(d):
     """A second screen is plugged in and out: its windows move over."""

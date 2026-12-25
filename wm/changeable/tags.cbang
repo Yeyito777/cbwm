@@ -42,6 +42,11 @@ int occupants(Monitor@ m, int pos) {
 bool insert_tag(Monitor@ m, int pos) {
     int n = try m.numtags;
     if (n >= MAX_TAGS || pos < 0 || pos > n) { return false; }
+    for (int k = 0; k < len(prepared); k++) {
+        if (try (prepared[k].used && prepared[k].mon == m.num)) {
+            try prepared[k].view = insert_bit(prepared[k].view, pos);
+        }
+    }
     try m.tagset[0] = insert_bit(m.tagset[0], pos);
     try m.tagset[1] = insert_bit(m.tagset[1], pos);
     for (Client@ c = try m.clients; c != null; c = try c.next) {
@@ -63,6 +68,11 @@ bool insert_tag(Monitor@ m, int pos) {
 void remove_tag(Monitor@ m, int pos) {
     int bit = 1 << pos;
     long id = try m.tags[pos].id;
+    for (int k = 0; k < len(prepared); k++) {
+        if (try (prepared[k].used && prepared[k].mon == m.num)) {
+            try prepared[k].view = remove_bit(prepared[k].view, pos);
+        }
+    }
     try placements_lost(id);
     for (int s = 0; s < 2; s++) {
         try m.tagset[s] = remove_bit(m.tagset[s] & ~bit, pos);
@@ -84,6 +94,11 @@ void remove_tag(Monitor@ m, int pos) {
 
 void swap_tags(Monitor@ m, int a, int b) {
     if (a == b) { return; }
+    for (int k = 0; k < len(prepared); k++) {
+        if (try (prepared[k].used && prepared[k].mon == m.num)) {
+            try prepared[k].view = swap_bits(prepared[k].view, a, b);
+        }
+    }
     try m.tagset[0] = swap_bits(m.tagset[0], a, b);
     try m.tagset[1] = swap_bits(m.tagset[1], a, b);
     for (Client@ c = try m.clients; c != null; c = try c.next) { try c.tags = swap_bits(c.tags, a, b); }
