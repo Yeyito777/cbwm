@@ -858,6 +858,41 @@ def fullscreen_unplug(d):
     eq(d.focused(), 'b')
     eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], b.id)
 
+@test(screens=('1500x500',), xinerama=False)
+def fullscreen_unplug_stack(d):
+    """A tiled window behind the movie must not get the keyboard on unplug."""
+    split_screen(d)
+    d.move(1100, 200)
+    d.rq('tag/view', monitor=1, index=0)
+    d.win('tiled')
+    movie = d.win('movie', 'fullscreen')
+    wait_geometry(d, movie, (800, 0, 700, 450, 0, True))
+    d.until(lambda: d.focused() == 'movie', what='fullscreen window focused')
+    unplug_second(d)
+    wait_geometry(d, movie, (0, 0, 800, 500, 0, True))
+    eq(d.state()['stacking'][-1], 'movie')
+    d.until(lambda: d.focused() == 'movie', 2, 'keyboard stays with fullscreen window')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], movie.id)
+
+@test(screens=('1500x500',), xinerama=False)
+def fullscreen_unplug_dialog(d):
+    """A tiled arrival cannot cover or take focus from a fullscreen app's dialog."""
+    split_screen(d)
+    d.rq('tag/view', monitor=1, index=0)
+    d.win('tiled')
+    d.move(150, 150)
+    d.rq('tag/view', monitor=0, index=0)
+    movie = d.win('movie', 'fullscreen')
+    dialog = d.win('dialog', f'transient={movie.id}', 'size=300x200', 'at=100,100')
+    wait_geometry(d, dialog, (100, 100, 300, 200, 1, True))
+    d.until(lambda: d.focused() == 'dialog', what='dialog focused')
+    unplug_second(d)
+    wait_geometry(d, movie, (0, 0, 800, 500, 0, True))
+    d.until(lambda: d.focused() == 'dialog', 2, 'dialog still focused')
+    eq(d.state()['stacking'][-2:], ['movie', 'dialog'])
+    d.drop('dialog')
+    d.until(lambda: d.focused() == 'movie', 2, 'focus returns to movie')
+
 @test(screens=('800x950',), xinerama=False)
 def fullscreen_pointer(d):
     """The pointer may be over the top of a fullscreen window where the bar usually is."""

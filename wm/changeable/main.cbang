@@ -223,6 +223,25 @@ Monitor@ new_monitor() {
     return m;
 }
 
+bool has_fullscreen(Client@ stack) {
+    for (Client@ c = stack; c != null; c = try c.snext) {
+        if (try (c.fullscreen && visible(c) && focusable(c))) { return true; }
+    }
+    return false;
+}
+
+// Keep a fullscreen window and its dialogs together, above incoming tiles.
+Client@ join_stacks(Client@ incoming, Client@ here) {
+    if (incoming == null) { return here; }
+    if (try has_fullscreen(here) && !(try has_fullscreen(incoming))) {
+        Client@ swap = here; here = incoming; incoming = swap;
+    }
+    Client@ tail = incoming;
+    while (try tail.snext != null) { tail = try tail.snext; }
+    try tail.snext = here;
+    return incoming;
+}
+
 // Make the monitors what the X server says. True if anything changed.
 bool update_monitors() {
     if (screens_n == 0) {
@@ -259,13 +278,12 @@ bool update_monitors() {
         while (try m.clients != null) {
             Client@ c = try m.clients;
             try detach(c);
-            try detach_stack(c);
             try c.mon = mons;
             try c.tags = c.widget ? tag_mask(mons) : (c.tags & tag_mask(mons));
             if (try c.tags == 0) { try c.tags = 1; }
             try attach(c);
-            try attach_stack(c);
         }
+        try mons.stack = join_stacks(m.stack, mons.stack);
         if (try m.barwin != 0) { try destroy_window(m.barwin); }
         if (selmon == m) { selmon = mons; }
         if (motion_on == m) { motion_on = null; }
