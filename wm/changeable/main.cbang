@@ -247,6 +247,7 @@ bool update_monitors() {
         last = m;
         m = try m.next;
     }
+    bool removed = m != null;
     while (m != null) {                       // unplugged: its windows go to the first one
         Monitor@ after = try m.next;
         dirty = true;
@@ -268,6 +269,7 @@ bool update_monitors() {
         try free m;
         m = after;
     }
+    if (removed) { try tidy_tags(mons); }
     if (!alive(selmon)) { selmon = mons; }
     return dirty;
 }

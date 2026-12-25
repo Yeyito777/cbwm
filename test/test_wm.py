@@ -477,6 +477,39 @@ def monitor_widget(d):
     eq(client(d, 'widget')['tags'], 3)
     eq(client(d, 'widget')['visible'], True)
 
+@test(screens=('1500x500',), xinerama=False)
+def monitor_agent(d):
+    """A migrated user window makes its destination workspace ordinary."""
+    split_screen(d)
+    d.agent('helper', 'temp')
+    d.agent('other', 'pristine')
+    d.rq('tag/create', monitor=1)
+    d.win('widget', 'widget')
+    d.win('user')
+    eq(client(d, 'user')['monitor'], 1)
+    unplug_second(d)
+    eq(client(d, 'user')['tags'], 2)
+    eq([t['aiManaged'] for t in tags(d)[1:]], [False, True])
+    d.drop('other')
+    d.drop('user')
+    d.drop('helper')
+    eq(len(tags(d)), 2)
+
+@test(screens=('1500x500',), xinerama=False)
+def monitor_placement(d):
+    """A migrated user window also takes ownership from a pending placement."""
+    split_screen(d)
+    p = d.rq('placement/prepare', monitor=0, create=True, index=1,
+             lifecycle='delete-empty-pristine', timeoutMs=10000)
+    d.rq('tag/create', monitor=1)
+    d.win('user')
+    unplug_second(d)
+    status = d.rq('placement/status', placementToken=p['placementToken'])
+    eq((status['lifecycle'], status['ownsTag']), ('keep', False))
+    d.drop('user')
+    d.rq('placement/cancel', placementToken=p['placementToken'])
+    eq(tags(d)[1]['id'], p['tagId'])
+
 # --- the control socket: scripts that began as dwm's -------------------------------------
 
 def script(name, *more, screens=('960x600',)):
