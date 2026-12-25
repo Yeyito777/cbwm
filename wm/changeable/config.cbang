@@ -76,7 +76,7 @@ void config() {
     try key(SUPER, 'p', DO_RUN, 0, "dmenu-power");
     try key(SUPER, 'l', DO_RUN, 0, "dmenu-audio");
     try key(SUPER, 'r', DO_RUN, 0, "quickrec start");
-    try key(SUPER, 'f', DO_RUN, 0, "~/Workspace/system-programs/draw/draw");
+    try key(SUPER, 'f', DO_RUN, 0, "~/.local/bin/draw");
     try key(SUPER, 'm', DO_RUN, 0, "~/.local/bin/measure");
     try key(0, XK_VOLUME_UP, DO_RUN, 0, "amixer set Master 5%+");
     try key(0, XK_VOLUME_DOWN, DO_RUN, 0, "amixer set Master 5%-");
