@@ -87,6 +87,27 @@ def session(d):
     eq({k: v[:2] for k, v in have.items()}, {k: v[:2] for k, v in want.items()}, 'workspaces'); eq(have['f'], want['f'], 'the floating window')
     eq([c['title'] for c in d.rq('clients/list')['clients']], order, 'the order')
 
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def session_undocked(d):
+    """Windows saved on a missing screen still need their workspaces on the survivor."""
+    split_screen(d)
+    d.rq('tag/view', monitor=1, index=0)
+    for _ in range(3):
+        d.rq('tag/create', monitor=1, select=False)
+    both = d.win('both')
+    d.rq('client/tag', window=hex(both.id), index=2, mode='add')
+    d.rq('tag/view', monitor=1, index=1)
+    d.win('second')
+    for name in ('both', 'second'):
+        d.windows[name].say(f'save {HERE / "win"} stay name={name} title={name}')
+    d.until(lambda: len(list(d.runtime.glob('800x0+700+450/*/*.save'))) == 2, what='both saved')
+    eq(d.quit(), 0)
+    subprocess.run(['xrandr', '--delmonitor', 'B'], env=d.env, capture_output=True, check=True)
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both windows returned')
+    eq({c['title']: c['tags'] for c in d.rq('clients/list')['clients']}, {'both': 5, 'second': 2})
+    eq(len(tags(d)), 3, 'only workspaces needed by the saved windows')
+
 @test(args=['--persist'])
 def swap_saves(d):
     """A multi-tag window can acquire a different leftmost tag after a swap."""
@@ -97,14 +118,20 @@ def swap_saves(d):
     w.say(f'save {HERE / "win"} stay name=a')
     def saved(tag):
         return list(d.runtime.glob(f'*/{tag}/*.save'))
+    def saved_with_mask(tag, mask):
+        try:
+            paths = saved(tag)
+            return paths and f'tags={mask}' in paths[0].read_text().splitlines()
+        except FileNotFoundError:  # the directory moved between listing and reading
+            return False
     d.until(lambda: saved(1), what='window saved on first tag')
     d.key('alt+e')  # swap first and last
     d.until(lambda: saved(2), what='window saved on new leftmost tag')
     eq([len(saved(i)) for i in (1, 2, 3)], [0, 1, 0])
     d.rq('tag/create', index=1, select=False)
-    d.until(lambda: saved(3) and 'tags=12' in saved(3)[0].read_text().splitlines(), what='tag inserted')
+    d.until(lambda: saved_with_mask(3, 12), what='tag inserted')
     d.rq('tag/delete', index=2, force=True, select=False)
-    d.until(lambda: saved(3) and 'tags=4' in saved(3)[0].read_text().splitlines(), what='leftmost tag removed')
+    d.until(lambda: saved_with_mask(3, 4), what='leftmost tag removed')
     eq(len(saved('*')), 1)
 
 @test()
