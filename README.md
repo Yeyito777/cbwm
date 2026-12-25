@@ -77,6 +77,6 @@ and `~/.runtime/dwm` becomes a link to `~/.runtime/cbwm`.
 ## Tests
 
 ```sh
-make test                                     # needs Xephyr, xrandr, python-xlib, numpy
+make test                                     # needs Xephyr, xrandr, setxkbmap, python-xlib, numpy
 python3 test/parity.py /usr/local/bin/dwm     # the same random steps on dwm and cbwm, compared to the pixel
 ```

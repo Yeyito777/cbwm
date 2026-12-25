@@ -24,6 +24,7 @@ struct Monitor {
     int wx; int wy; int ww; int wh;   // without the bar
     int by;                           // the bar
     int barwin;
+    int status_width;                 // the part of this bar last painted with status
     bool showbar;
     bool bar_dirty;                   // draw it at the end of this tick
     bool bar_lost;                    // what is on screen is unknown

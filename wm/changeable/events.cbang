@@ -12,6 +12,7 @@ void event(int at) {
     if (code == 17) { try on_gone(try get_int(xin, at + 8), true, false); return; }
     if (code == 18) { try on_gone(try get_int(xin, at + 8), false, sent); return; }
     if (code == 28) { try on_property(try get_int(xin, at + 4), try get_int(xin, at + 8), try xin[at + 16] == 1); return; }
+    if (code == xkb_event) { try ask_keyboard(); return; }
     if (code == 34) { if (try xin[at + 4] != 2) { try ask_keyboard(); } return; }
     if (code == 22) { try on_configured(at); return; }
     if (code == 23) { try on_configure_request(at); return; }
@@ -198,7 +199,7 @@ void answer(Ask a, int at, int size, bool ok) {
             int first = ok && try xin[at + 8] != 0 ? try xin[at + 9] : 0;
             if (a.arg == 0) { XINERAMA = first; }
             if (a.arg == 1) { XRES = first; }
-            if (a.arg == 2) { XKB = first; }
+            if (a.arg == 2) { XKB = first; xkb_event = first != 0 ? try xin[at + 10] : 0; }
         case ASK_KEYMAP: if (ok) { try told_keymap(at, size); }
         case ASK_MODIFIERS: if (ok) { try told_modifiers(at); }
         case ASK_POINTER: if (ok) { try told_pointer(try s16(try get_short(xin, at + 16)), try s16(try get_short(xin, at + 18))); }

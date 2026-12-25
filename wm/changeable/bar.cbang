@@ -255,15 +255,18 @@ int tag_width(int i) {
 void draw_bar(Monitor@ m) { try m.bar_dirty = true; }
 void draw_bars() { for (Monitor@ m = mons; m != null; m = try m.next) { try m.bar_dirty = true; } }
 
+int status_span() { return try text_width(status) + 2; }
+
 void paint_bar(Monitor@ m) {
     bar_w = try m.ww;
     if (bar_w * bar_h > BAR_SIZE) { fail TooBig; }
     bool here = m == selmon;
     int right = 0;
     if (here) {
-        right = try text_width(status) + 2;
+        right = try status_span();
         int unused = try label(bar_w - right, right, 0, status, AQUA, BLACK);
     }
+    try m.status_width = right;
     int taken = 0; int urgent = 0;
     for (Client@ c = try m.clients; c != null; c = try c.next) {
         try taken = taken | c.tags;

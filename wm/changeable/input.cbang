@@ -67,6 +67,18 @@ void grab_keys() {
     }
 }
 
+int xkb_event;
+bool watching_keyboard;
+
+// Replacing an XKB layout can send NewKeyboardNotify without a core MappingNotify.
+void watch_keyboard() {
+    watching_keyboard = true;
+    if (xkb_event == 0) { try ask_extension("XKEYBOARD", 2); }  // applied to a running program
+    // Select NewKeyboardNotify and MapNotify for keysyms and modifiers.
+    try request(XKB, 1, 4); try w16(0x100); try w16(3); try w16(0); try w16(3); try w16(6); try w16(6);
+    try ask_keyboard();
+}
+
 void ask_keyboard() {
     try request(101, 0, 2); try w8(keycode_min); try w8(keycode_max - keycode_min + 1); try w16(0);
     try ask(ASK_KEYMAP, 0, null);
@@ -117,6 +129,8 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
         return;
     }
     Monitor@ m = try monitor_of(win, rootx, rooty);
+    // A running desktop can inherit a painted bar without its cached width.
+    if (m == selmon && try (win == m.barwin && m.status_width == 0)) { try m.status_width = status_span(); }
     if (m != selmon) { try switch_monitor(m); try focus(null); }
     Place place = ON_ROOT;
     int tag = 0;
@@ -131,7 +145,7 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
         }
         if (i < n) { place = ON_TAGS; tag = 1 << i; }
         else if (x < edge + try text_width(selmon.symbol) + pad) { place = ON_SYMBOL; }
-        else if (x > try selmon.ww - (try text_width(status) + pad)) { place = ON_STATUS; }
+        else if (x >= try (selmon.ww - selmon.status_width)) { place = ON_STATUS; }
         else { place = ON_TITLE; }
     } else if (c != null) {
         if (!(try focusable(c))) { try allow_events(true); return; }

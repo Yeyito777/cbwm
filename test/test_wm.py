@@ -263,6 +263,48 @@ def first_start(d):
     eq(os.readlink(d.dir / 'home/.runtime/dwm'), 'cbwm'); assert (d.dir / 'home/.runtime/cbwm-backup/0x0+960+600/2').is_dir() and (d.runtime / 'program/changeable/main.cbang').exists()
     d.windows['old'] = None; d.windows.clear(); d.win('a'); d.key('alt+o'); settle(d); eq(len(tags(d)), 3); eq(d.quit(), 0)
 
+@test()
+def bar_boundary(d):
+    """Middle-clicking the last pixel of the title still zooms the window."""
+    eq(d.quit(), 0)
+    # The adjacent status binding launches a terminal. Use a stand-in.
+    terminal = d.dir / 'st'
+    marker = d.dir / 'launched'
+    terminal.write_text(f'#!/bin/sh\n: > "{marker}"\n')
+    terminal.chmod(0o700)
+    d.env['PATH'] = str(d.dir) + ':' + d.env['PATH']
+    d.start()
+    d.win('first')
+    d.win('second')
+    d.until(lambda: d.focused() == 'second', what='second focused')
+    d.until(lambda: d.shot()[0, d.width // 2] == 0x1d9bf0, what='title painted')
+    edge = int(np.flatnonzero(d.shot()[0] == 0x1d9bf0)[-1]) + 1
+    d.click(edge - 1, 5, 2)
+    d.until(lambda: d.focused() == 'first' or marker.exists(), what='title click')
+    eq(marker.exists(), False, 'terminal launched from title')
+    eq(d.focused(), 'first')
+    d.click(edge, 5, 2)
+    d.until(marker.exists, what='terminal launched from status')
+
+@test()
+def keyboard_layout(d):
+    """Alt+j follows a replacement XKB map, including a switch back."""
+    first = d.win('first')
+    d.win('second')
+    for variant, target in (('dvorak', 'first'), ('', 'second')):
+        subprocess.run(['setxkbmap', '-layout', 'us', '-variant', variant], env=d.env, check=True)
+        keys = d.d.get_keyboard_mapping(8, 248)
+        code = next(i + 8 for i, row in enumerate(keys) if row[0] == ord('j'))
+        # Wait for a round trip through the WM after the mapping change.
+        title = variant or 'original'
+        first.say('title ' + title)
+        d.until(lambda: client(d, 'first')['title'] == title, what='new title')
+        d.hold('alt')
+        xtest.fake_input(d.d, X.KeyPress, code)
+        xtest.fake_input(d.d, X.KeyRelease, code)
+        d.release('alt')
+        d.until(lambda: d.focused() == target, 2, 'Alt+j on ' + title)
+
 # --- the keyboard lock ---------------------------------------------------------------
 
 @test()
