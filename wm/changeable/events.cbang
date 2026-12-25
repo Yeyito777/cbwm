@@ -163,7 +163,9 @@ void on_motion(int win, int x, int y, int time) {
 
 void on_enter(int win, int detail, int mode, int seq, int x, int y) {
     if (quiet_until - seq >= 0 || dragged != null) { return; }
-    if ((mode != 0 || detail == 2) && win != root) { return; }
+    // A screenshot grabs the pointer on the root. Its EnterNotify says
+    // nothing about which monitor should have the keyboard.
+    if (mode != 0 || (detail == 2 && win != root)) { return; }
     Client@ c = try find_client(win);
     Monitor@ m = c != null ? try c.mon : try monitor_of(win, x, y);
     if (locked != null && c != locked) { return; }

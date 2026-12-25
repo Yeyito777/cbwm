@@ -254,6 +254,34 @@ script('transport'); script('placement_capacity'); script('placement_errors', '-
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
 @test(screens=('800x500', '700x450'))
+def screenshot_focus(d):
+    """A root pointer grab must leave keyboard focus on the other monitor."""
+    d.move(300, 200)
+    d.win('a')
+    d.until(lambda: d.focused() == 'a')
+    d.key('alt+period')
+    d.until(lambda: d.focused() == 'root')
+    b = d.win('b')
+    d.until(lambda: d.focused() == 'b')
+
+    def check_focus(title):
+        # Wait for the WM to process the preceding crossing.
+        b.say('title ' + title)
+        d.until(lambda: client(d, 'b')['title'] == title)
+        eq(d.focused(), 'b', title)
+
+    eq(d.root.grab_pointer(False, X.PointerMotionMask, X.GrabModeAsync,
+                           X.GrabModeAsync, X.NONE, X.NONE, X.CurrentTime), X.GrabSuccess)
+    try:
+        check_focus('grabbed')
+    finally:
+        d.d.ungrab_pointer(X.CurrentTime)
+        d.d.sync()
+    check_focus('released')
+    d.move(300, 5)
+    d.until(lambda: d.focused() == 'a')
+
+@test(screens=('800x500', '700x450'))
 def hidden(d):
     """A window on another workspace stays out of sight, whatever it does to itself."""
     seen = lambda w: (lambda g: g[0] + g[2] > 0 and g[0] < d.width)(d.geometry(w.id))
