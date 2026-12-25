@@ -127,6 +127,18 @@ def session(d):
     eq({k: v[:2] for k, v in have.items()}, {k: v[:2] for k, v in want.items()}, 'workspaces'); eq(have['f'], want['f'], 'the floating window')
     eq([c['title'] for c in d.rq('clients/list')['clients']], order, 'the order')
 
+def undock_during_restart(d):
+    # The starter re-execs this private copy between releasing and acquiring X.
+    wrapper = d.dir / 'undock'
+    wrapper.write_text(f'#!/bin/sh -e\nxrandr --delmonitor B\nexec {shlex.quote(CBWM)} "$@"\n')
+    wrapper.chmod(0o700)
+    wrapper.replace(d.wm_path)
+    d.wm_path = CBWM
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(len(d.rq('monitors/list')['monitors']), 1)
+
 @test(wm='COPY:' + CBWM, screens=('1500x500',), xinerama=False, args=['--persist'])
 def restart_undocked(d):
     """Closing a window after undocking mid-restart retires its old save as well."""
@@ -140,16 +152,7 @@ def restart_undocked(d):
     # A different window's record on the same missing screen must survive.
     other = folder / f'win@{gone.id + 1}-{gone.p.pid}.save'
     other.write_text(f"{HERE / 'win'} stay name=other\ntags=2\n")
-    # The starter re-execs this private copy between releasing and acquiring X.
-    wrapper = d.dir / 'undock'
-    wrapper.write_text(f'#!/bin/sh -e\nxrandr --delmonitor B\nexec {shlex.quote(CBWM)} "$@"\n')
-    wrapper.chmod(0o700)
-    wrapper.replace(d.wm_path)
-    d.wm_path = CBWM
-    old = program(d)
-    d.wm.send_signal(signal.SIGUSR1)
-    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
-    eq(len(d.rq('monitors/list')['monitors']), 1)
+    undock_during_restart(d)
     eq(client(d, 'gone')['monitor'], 0)
     d.until(lambda: len(list(d.runtime.glob('0x0+800+500/*/*.save'))) == 2,
             what='both saved on remaining screen')
@@ -1044,6 +1047,24 @@ def monitor_pending(d):
     unplug_second(d)
     eq(d.rq('placement/status', placementToken=here)['state'], 'pending')
     eq(d.rq('placement/status', placementToken=away)['state'], 'failed')
+
+@test(wm='COPY:' + CBWM, screens=('1500x500',), xinerama=False, args=['--persist'])
+def restart_pending(d):
+    """Only pending placements whose workspace vanished during restart fail."""
+    split_screen(d)
+    def prepare(monitor):
+        return d.rq('placement/prepare', monitor=monitor, index=0, timeoutMs=60000)
+    def status(p):
+        return d.rq('placement/status', placementToken=p['placementToken'])
+    here, away, canceled = prepare(0), prepare(1), prepare(1)
+    d.rq('placement/cancel', placementToken=canceled['placementToken'])
+    undock_during_restart(d)
+    kept = status(here)
+    eq((kept['state'], kept['tag']['id']), ('pending', here['tagId']))
+    eq(status(canceled)['state'], 'canceled')
+    lost = status(away)
+    eq((lost['state'], lost['tagId'], lost['tag']), ('failed', away['tagId'], None))
+    eq(lost['error'], 'destination workspace was deleted')
 
 # --- the control socket: scripts that began as dwm's -------------------------------------
 

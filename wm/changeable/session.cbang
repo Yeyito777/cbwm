@@ -556,6 +556,11 @@ void load_state() {
                 try read_until(places[i].token, SEP); page_at++;
                 try read_until(places[i].label, SEP); page_at++;
                 try read_until(places[i].trouble, '\n');
+                // A monitor can disappear between owners, without an unplug event.
+                if (try (places[i].state == PLACE_PENDING && find_monitor(places[i].mon) == null)) {
+                    try placements_lost(places[i].tag);
+                    state_changed = true;
+                }
             }
         }
         try next_line();
