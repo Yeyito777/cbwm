@@ -118,14 +118,20 @@ def swap_saves(d):
     w.say(f'save {HERE / "win"} stay name=a')
     def saved(tag):
         return list(d.runtime.glob(f'*/{tag}/*.save'))
+    def saved_with_mask(tag, mask):
+        try:
+            paths = saved(tag)
+            return paths and f'tags={mask}' in paths[0].read_text().splitlines()
+        except FileNotFoundError:  # the directory moved between listing and reading
+            return False
     d.until(lambda: saved(1), what='window saved on first tag')
     d.key('alt+e')  # swap first and last
     d.until(lambda: saved(2), what='window saved on new leftmost tag')
     eq([len(saved(i)) for i in (1, 2, 3)], [0, 1, 0])
     d.rq('tag/create', index=1, select=False)
-    d.until(lambda: saved(3) and 'tags=12' in saved(3)[0].read_text().splitlines(), what='tag inserted')
+    d.until(lambda: saved_with_mask(3, 12), what='tag inserted')
     d.rq('tag/delete', index=2, force=True, select=False)
-    d.until(lambda: saved(3) and 'tags=4' in saved(3)[0].read_text().splitlines(), what='leftmost tag removed')
+    d.until(lambda: saved_with_mask(3, 4), what='leftmost tag removed')
     eq(len(saved('*')), 1)
 
 @test()
