@@ -46,6 +46,10 @@ void save_path(byte[] path, Client@ c) {
     if (m == null) { m = try c.mon; }
     try tag_dir(path, m, c.savetag);
     try cat(path, "/");
+    try append_save_name(path, c);
+}
+
+void append_save_name(byte[] path, Client@ c) {
     int from = 0; int to = 0;
     while (to < 4096 && try (c.saveargv[to] != 0 && c.saveargv[to] != ' ')) {
         if (try c.saveargv[to] == '/') { from = to + 1; }
@@ -58,6 +62,10 @@ void save_path(byte[] path, Client@ c) {
 
 bool saved(Client@ c) { return persist && !(try empty(c.saveargv)); }
 
+// The screen layout may have changed while the old WM was giving up X.
+struct PriorSave { byte path[1024]; byte name[256]; }
+PriorSave prior_saves[*];
+
 void start_saving(Client@ c) {
     if (!(try saved(c))) { return; }
     try c.savetag = lowest_tag(c.tags);
@@ -65,6 +73,17 @@ void start_saving(Client@ c) {
     try c.savemon = c.mon.num;
     if (settling) { try migrate_save(c); } else { try c.save_by_window = true; }
     try make_tag_dir(c.mon, c.savetag);
+    if (settling && len(prior_saves) > 0 && try c.savepid > 1) {
+        // Move only this window's file. Other saves on that screen still belong there.
+        byte name[1024]; byte old[2048]; byte path[2048];
+        try append_save_name(name, c);
+        for (int i = 0; i < len(prior_saves); i++) {
+            if (!(try same(name, prior_saves[i].name))) { continue; }
+            try put(old, runtime_dir); try cat(old, "/"); try cat(old, prior_saves[i].path);
+            try save_path(path, c);
+            try rename_file(old, path);
+        }
+    }
     try c.savehash = 0L;
     session_dirty = true;
 }
@@ -277,6 +296,13 @@ void told_session() {
             }
             if (pass == 0) {
                 if (home != null && try home.numtags < tag) { try set_numtags(home, tag); }
+                if (handed_over && home == null && size > 0) {
+                    PriorSave prior;
+                    try put(prior.path, path);
+                    page_at++;  // slash after the workspace number
+                    try read_until(prior.name, '/');
+                    try push(prior_saves, prior);
+                }
                 continue;
             }
             if (size == 0) { continue; }

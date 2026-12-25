@@ -351,6 +351,7 @@ void let_in() {
         }
     }
     settling = false;
+    try resize(prior_saves, 0);
     if (old_listed > 0) { try list_clients(); }
     for (int i = 0; i < len(restores); i++) { if (try restores[i].win != 0) { try restores[i].used = false; } }
     for (Monitor@ m = mons; m != null; m = try m.next) { try tidy_tags(m); try make_tag_dirs(m); }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """cbwm's own tests, each on a desktop of its own. test_wm.py [NAME... | -NAME...] [-j N]"""
-import copy, sys, traceback
+import copy, shlex, sys, traceback
 from concurrent.futures import ThreadPoolExecutor
 from desk import *
 
@@ -126,6 +126,41 @@ def session(d):
     want['c'] = have['c'][:2] + want['c'][2:] if 'gone' in d.windows else want['c']
     eq({k: v[:2] for k, v in have.items()}, {k: v[:2] for k, v in want.items()}, 'workspaces'); eq(have['f'], want['f'], 'the floating window')
     eq([c['title'] for c in d.rq('clients/list')['clients']], order, 'the order')
+
+@test(wm='COPY:' + CBWM, screens=('1500x500',), xinerama=False, args=['--persist'])
+def restart_undocked(d):
+    """Closing a window after undocking mid-restart retires its old save as well."""
+    split_screen(d)
+    d.win('kept').say(f'save {HERE / "win"} stay name=kept')
+    d.rq('tag/create', monitor=1)
+    gone = d.win('gone', 'fullscreen')
+    gone.say(f'save {HERE / "win"} stay name=gone')
+    folder = d.runtime / '800x0+700+450/2'
+    d.until(lambda: list(folder.glob('*.save')), what='saved on second screen')
+    # A different window's record on the same missing screen must survive.
+    other = folder / f'win@{gone.id + 1}-{gone.p.pid}.save'
+    other.write_text(f"{HERE / 'win'} stay name=other\ntags=2\n")
+    # The starter re-execs this private copy between releasing and acquiring X.
+    wrapper = d.dir / 'undock'
+    wrapper.write_text(f'#!/bin/sh -e\nxrandr --delmonitor B\nexec {shlex.quote(CBWM)} "$@"\n')
+    wrapper.chmod(0o700)
+    wrapper.replace(d.wm_path)
+    d.wm_path = CBWM
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(len(d.rq('monitors/list')['monitors']), 1)
+    eq(client(d, 'gone')['monitor'], 0)
+    d.until(lambda: len(list(d.runtime.glob('0x0+800+500/*/*.save'))) == 2,
+            what='both saved on remaining screen')
+    d.drop('gone')
+    eq(d.quit(), 0)
+    records = list(d.runtime.glob('*/*/*.save'))
+    assert other in records
+    d.start()
+    d.until(lambda: len(d.managed()) >= len(records), what='saved windows restored')
+    eq(sorted(c['title'] for c in d.rq('clients/list')['clients']), ['kept', 'other'])
+    eq(len(records), 2)
 
 @test(screens=('1500x500',), xinerama=False, args=['--persist'])
 def session_undocked(d):
