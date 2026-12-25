@@ -188,6 +188,43 @@ def session_legacy(d):
     d.until(lambda: len(d.managed()) == 1, what='legacy session restored')
     eq(d.rq('clients/list')['clients'][0]['title'], 'app')
 
+def tile_dialog(d, *opts):
+    dialog = d.win('dialog', *opts, 'size=300x200', 'at=100,100')
+    wait_geometry(d, dialog, (100, 100, 300, 200, 1, True))
+    d.click(150, 150, 2, 'alt')
+    d.until(lambda: not client(d, 'dialog')['floating'], what='dialog tiled')
+    d.until(lambda: d.geometry(dialog.id)[2] == d.width // 2 - 2, what='dialog in its column')
+    return dialog
+
+@test()
+def restart_tiled_transient(d):
+    """A transient tiled by hand stays beside its owner across handover."""
+    owner = d.win('owner')
+    dialog = tile_dialog(d, f'transient={owner.id}')
+    before = [d.geometry(w.id) for w in (owner, dialog)]
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(client(d, 'dialog')['floating'], False)
+    eq([d.geometry(w.id) for w in (owner, dialog)], before)
+
+@test(args=['--persist'])
+def session_tiled_dialog(d):
+    """An application's dialog type must not undo saved tiling on relaunch."""
+    owner = d.win('owner')
+    dialog = tile_dialog(d, 'dialog')
+    before = {w.name: d.geometry(w.id) for w in (owner, dialog)}
+    owner.say(f'save {HERE / "win"} stay name=owner')
+    dialog.say(f'save {HERE / "win"} stay name=dialog dialog')
+    d.until(lambda: len(list(d.runtime.glob('*/*/*.save'))) == 2, what='both saved')
+    eq(d.quit(), 0)
+    d.start()
+    d.until(lambda: len(d.managed()) == 2, what='both restored')
+    clients = d.rq('clients/list')['clients']
+    eq([c['title'] for c in clients if c['floating']], [])
+    d.until(lambda: {c['title']: d.geometry(int(c['win'], 16)) for c in clients} == before,
+            what='both returned to their columns')
+
 @test(args=['--persist'])
 def swap_saves(d):
     """A multi-tag window can acquire a different leftmost tag after a swap."""
