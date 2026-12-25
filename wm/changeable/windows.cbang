@@ -238,6 +238,13 @@ void apply_hints(Client@ c) {
     if (!(try c.widget)) { try c.neverfocus = (flags & 1) != 0 && c.nhints >= 2 && c.hints[1] == 0; }
 }
 
+void request_activation(Client@ c) {
+    // An application can send this with its MapRequest. Wait for manage()
+    // to read WM_HINTS and decide which window gets the keyboard.
+    if (!(try c.managed)) { try c.urgent = true; return; }
+    if (c != try selmon.sel && !(try c.urgent)) { try set_urgent(c, true); try draw_bars(); }
+}
+
 void set_urgent(Client@ c, bool urgent) {
     try c.urgent = urgent;
     if (try c.nhints == 0) { return; }
@@ -333,6 +340,7 @@ void manage(Client@ c) {
     try send_configure(c);
     if (try (c.transient != 0 || c.fixed)) { try c.floating = true; }
     try apply_type(c);
+    bool requested_focus = try c.urgent;
     try apply_hints(c);
     try set_attribute(c.win, CW_EVENTS, EV_ENTER | EV_FOCUS | EV_PROPERTY | EV_STRUCTURE);
     try grab_buttons(c, false);
@@ -367,6 +375,7 @@ void manage(Client@ c) {
         if (r >= 0 && try restores[r].fullscreen) { try set_fullscreen(c, true); }
         try focus(null);
     }
+    if (requested_focus) { try request_activation(c); }
     if (r >= 0) { try restores[r].used = false; }
     try start_saving(c);
     state_changed = true;

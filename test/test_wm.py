@@ -287,6 +287,24 @@ def withdrawn_urgency(d):
     eq(d.prop(app.id, 'WM_HINTS'), None)
 
 @test()
+def activate_on_map(d):
+    """A hidden transient may ask for attention immediately after mapping."""
+    owner = d.win('owner')
+    d.rq('tag/create')
+    editor = d.win('editor')
+    dialog = d.win('dialog', f'transient={owner.id}', 'activate')
+    eq(client(d, 'dialog')['tags'], client(d, 'owner')['tags'])
+    eq(client(d, 'dialog')['visible'], False)
+    d.until(lambda: d.prop(dialog.id, 'WM_HINTS')[0] & 256, 2, 'dialog flagged urgent')
+    eq(d.focused(), 'editor')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], editor.id)
+    d.rq('tag/view', index=0)
+    d.until(lambda: d.focused() == 'dialog', 2, 'dialog focused')
+    eq(d.prop(dialog.id, 'WM_HINTS')[0] & 256, 0)
+    d.drop('dialog')
+    d.until(lambda: d.focused() == 'owner', 2, 'focus back with owner')
+
+@test()
 def widget(d):
     """A widget is on every workspace, above, never focused, and occupies none."""
     d.win('a'); w = d.win('w', 'widget', 'size=200x100', 'at=300,200'); settle(d); eq(d.focused(), 'a')

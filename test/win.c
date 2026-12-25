@@ -2,7 +2,7 @@
  *
  * win [name=N] [title=T] [class=C] [size=WxH] [at=X,Y] [min=WxH] [max=WxH] [inc=WxH]
  *     [base=WxH] [aspect=A/B-C/D] [transient=ID] [colour=RRGGBB] [dialog] [stubborn] [noinput]
- *     [stay]: live on without a stdin [takefocus] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
+ *     [stay]: live on without a stdin [takefocus] [activate] [fullscreen] [urgent] [override] [iconic] [widget] [nopid] [border=N]
  *     [startedby=PID]: of a cbang program that had waited to be used
  * It prints its window's number, then a line per thing that happens to it. */
 #include <X11/Xatom.h>
@@ -124,7 +124,10 @@ main(int n, char **v)
 		long pid = atol(s);
 		XChangeProperty(d, w, XInternAtom(d, "_CBANG_STARTED_BY", False), XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&pid, 1);
 	}
+	Atom active = XInternAtom(d, "_NET_ACTIVE_WINDOW", False);
 	XMapWindow(d, w);
+	if (opt(n, v, "activate"))
+		message(active, 1, 0, 0, 0);
 	XFlush(d);
 	printf("%lu\n", w);
 	fflush(stdout);
@@ -173,7 +176,7 @@ main(int n, char **v)
 				else if (!strncmp(line, "latin", 5)) XChangeProperty(d, w, XA_WM_NAME, XA_STRING, 8, PropModeReplace, (unsigned char *)arg, (int)strlen(arg));
 				else if (!strncmp(line, "urgent", 6)) urgent(q[0]);
 				else if (!strncmp(line, "full", 4)) message(state, q[0], (long)full, 0, 1);
-				else if (!strncmp(line, "activate", 8)) message(XInternAtom(d, "_NET_ACTIVE_WINDOW", False), 1, 0, 0, 0);
+				else if (!strncmp(line, "activate", 8)) message(active, 1, 0, 0, 0);
 				else if (!strncmp(line, "configure", 9)) XMoveResizeWindow(d, w, q[0], q[1], (unsigned)q[2], (unsigned)q[3]);
 				else if (!strncmp(line, "size", 4)) XResizeWindow(d, w, (unsigned)q[0], (unsigned)q[1]);
 				else if (!strncmp(line, "border", 6)) XSetWindowBorderWidth(d, w, (unsigned)q[0]);
