@@ -129,6 +129,8 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
         return;
     }
     Monitor@ m = try monitor_of(win, rootx, rooty);
+    // A running desktop can inherit a painted bar without its cached width.
+    if (m == selmon && try (win == m.barwin && m.status_width == 0)) { try m.status_width = status_span(); }
     if (m != selmon) { try switch_monitor(m); try focus(null); }
     Place place = ON_ROOT;
     int tag = 0;
