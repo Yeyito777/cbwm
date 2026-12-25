@@ -953,6 +953,20 @@ def fullscreen_hotplug(d):
     d.until(lambda: not client(d, 'f')['fullscreen'], what='left fullscreen')
     wait_geometry(d, w, before)
 
+@test(screens=('960x600',), xinerama=False)
+def fullscreen_rotate(d):
+    """A border alone on the rotated screen doesn't make a dialog visible."""
+    edge = d.win('edge', 'dialog', 'at=598,120', 'size=300x200', 'fullscreen')
+    w = d.win('dialog', 'dialog', 'at=599,120', 'size=300x200', 'fullscreen')
+    wait_geometry(d, w, (0, 0, 960, 600, 0, True))
+    subprocess.run(['xrandr', '-o', 'right'], env=d.env, capture_output=True, check=True)
+    wait_geometry(d, w, (0, 0, 600, 960, 0, True))
+    wait_geometry(d, edge, (0, 0, 600, 960, 0, True))
+    edge.say('full 0')
+    wait_geometry(d, edge, (598, 120, 300, 200, 1, True))  # one pixel of content remains
+    w.say('full 0')
+    wait_geometry(d, w, (298, 120, 300, 200, 1, True))
+
 @test(args=['--persist'])
 def fullscreen_save(d):
     """A saved session needs the window's place and layout before it went fullscreen."""

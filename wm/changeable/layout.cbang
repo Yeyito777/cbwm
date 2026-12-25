@@ -15,10 +15,12 @@ bool fit(Client@ c, int x, int y, int w, int h, bool interact) {
         if (x + w + b < 0) { x = 0; }
         if (y + h + b < 0) { y = 0; }
     } else {
-        if (try (x >= m.wx + m.ww)) { x = try (m.wx + m.ww - full_w(c)); }
-        if (try (y >= m.wy + m.wh)) { y = try (m.wy + m.wh - full_h(c)); }
-        if (try (x + w + b <= m.wx)) { x = try m.wx; }
-        if (try (y + h + b <= m.wy)) { y = try m.wy; }
+        // A border alone in the work area leaves the entire client out of view.
+        int bw = try c.bw;
+        if (try (x + bw >= m.wx + m.ww)) { x = try (m.wx + m.ww - full_w(c)); }
+        if (try (y + bw >= m.wy + m.wh)) { y = try (m.wy + m.wh - full_h(c)); }
+        if (try (x + bw + w <= m.wx)) { x = try m.wx; }
+        if (try (y + bw + h <= m.wy)) { y = try m.wy; }
     }
     if (h < bar_h) { h = bar_h; }
     if (w < bar_h) { w = bar_h; }
