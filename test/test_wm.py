@@ -488,6 +488,25 @@ def script(name, *more, screens=('960x600',)):
 script('transport'); script('placement_capacity'); script('placement_errors', '--display', '--client')
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
+@test()
+def placement_demotion(d):
+    """An unrelated window makes a pending placement's workspace the user's to keep."""
+    w = d.win('mine')
+    for ending in ('cancel', 'expire'):
+        p = d.rq('placement/prepare', monitor=0, create=True, index=1,
+                 lifecycle='delete-empty-pristine', timeoutMs=1000 if ending == 'expire' else 10000)
+        key = dict(placementToken=p['placementToken'])
+        d.rq('client/tag', window=hex(w.id), index=1)
+        status = d.rq('placement/status', **key)
+        eq((status['lifecycle'], status['ownsTag']), ('keep', False))
+        d.rq('client/tag', window=hex(w.id), index=0)
+        if ending == 'cancel':
+            d.rq('placement/cancel', **key)
+        else:
+            d.until(lambda: d.rq('placement/status', **key)['state'] == 'expired', 5, 'placement expires')
+        eq([t['id'] for t in tags(d)[1:]], [p['tagId']], ending + ' after demotion')
+        d.rq('tag/delete', monitor=0, index=1, select=False)
+
 @test(screens=('800x500', '700x450'))
 def screenshot_focus(d):
     """A root pointer grab must leave keyboard focus on the other monitor."""

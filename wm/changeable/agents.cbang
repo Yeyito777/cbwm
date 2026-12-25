@@ -49,7 +49,7 @@ struct Placement {
     bool used;
     byte token[40]; byte label[128]; byte trouble[128];
     int mon; long tag;
-    bool owns_tag;           // the workspace was made for it
+    bool owns_tag;           // it may still remove the workspace it made
     bool follow;             // show and focus the first window
     bool tidy;               // delete the workspace once it is empty again
     int matched;
@@ -87,7 +87,7 @@ int new_place() {
 // Its workspace became an ordinary one.
 void placement_kept(const byte[] token) {
     int i = try empty(token) ? -1 : try find_place(token);
-    if (i >= 0) { try places[i].tidy = false; }
+    if (i >= 0) { try places[i].tidy = false; try places[i].owns_tag = false; }
 }
 
 void place_failed(int i, const byte[] why) {
