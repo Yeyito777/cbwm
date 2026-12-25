@@ -131,7 +131,7 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
         }
         if (i < n) { place = ON_TAGS; tag = 1 << i; }
         else if (x < edge + try text_width(selmon.symbol) + pad) { place = ON_SYMBOL; }
-        else if (x > try selmon.ww - (try text_width(status) + pad)) { place = ON_STATUS; }
+        else if (x >= try (selmon.ww - selmon.status_width)) { place = ON_STATUS; }
         else { place = ON_TITLE; }
     } else if (c != null) {
         if (!(try focusable(c))) { try allow_events(true); return; }

@@ -264,6 +264,7 @@ void paint_bar(Monitor@ m) {
         right = try text_width(status) + 2;
         int unused = try label(bar_w - right, right, 0, status, AQUA, BLACK);
     }
+    try m.status_width = right;
     int taken = 0; int urgent = 0;
     for (Client@ c = try m.clients; c != null; c = try c.next) {
         try taken = taken | c.tags;
