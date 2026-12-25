@@ -489,6 +489,27 @@ script('transport'); script('placement_capacity'); script('placement_errors', '-
 script('background_placement', '--display', '--client'); script('cross_monitor_placement', '--display', '--client', screens=('800x500', '700x450'))
 
 @test()
+def placement_recovery(d):
+    """Canceled and expired placements stay that way when the C! process is replaced."""
+    def checkpoint():
+        args = [CBANG, 'dump', str(d.runtime / 'program'), 'state_changed']
+        d.until(lambda: 'state_changed = false' in subprocess.check_output(args, env=d.env, text=True),
+                3, 'handover state sent to the starter')
+    p = d.rq('placement/prepare', monitor=0, index=0, timeoutMs=60000)
+    key = dict(placementToken=p['placementToken'])
+    expires = d.rq('placement/prepare', monitor=0, index=0, timeoutMs=1500)
+    expiring = dict(placementToken=expires['placementToken'])
+    checkpoint()
+    eq(d.rq('placement/cancel', **key)['placement']['state'], 'canceled')
+    d.until(lambda: d.rq('placement/status', **expiring)['state'] == 'expired', 4, 'placement expired')
+    checkpoint()
+    old = program(d)
+    os.kill(old, signal.SIGKILL)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'replacement ready')
+    states = [d.rq('placement/status', **k)['state'] for k in (key, expiring)]
+    eq(states, ['canceled', 'expired'], 'placements after recovery')
+
+@test()
 def placement_focus(d):
     """A background placement on the visible workspace cannot become the last focused window."""
     d.move(10, 5)

@@ -138,6 +138,8 @@ bool place_by_token(Client@ c, Client@ leader) {
 
 // End a placement. True if its workspace went with it.
 bool finish_place(int i, PlaceState state, const byte[] why) {
+    // On an existing workspace there may be no tag change to trigger a checkpoint.
+    state_changed = true;
     try places[i].state = state;
     try places[i].expires = 0L;
     try places[i].changed = now;
