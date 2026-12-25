@@ -163,7 +163,7 @@ bool drag_sizes;         // its corner, not its place
 bool drag_on;            // the pointer is ours
 int drag_from_x; int drag_from_y;
 int drag_x; int drag_y;  // where the window was
-int drag_time;
+int drag_time; bool drag_moved;
 
 const int POINTER_EVENTS = 0x4C;    // press, release, motion
 
@@ -175,7 +175,7 @@ void begin_drag(bool sizes) {
     drag_sizes = sizes;
     drag_on = false;
     drag_x = try c.x; drag_y = try c.y;
-    drag_time = 0;
+    drag_moved = false;
     try request(26, 0, 6); try w32(root); try w16(POINTER_EVENTS); try w8(1); try w8(1);
     try w32(0); try w32(sizes ? cursor_size : cursor_move); try w32(0);
     try ask(ASK_GRAB, 0, c);
@@ -207,7 +207,9 @@ int stick(int at, int size, int from, int span) {
 void drag_to(int x, int y, int time) {
     Client@ c = dragged;
     if (!alive(c)) { try end_drag(); return; }
-    if (time - drag_time <= DRAG_MS) { return; }
+    // X timestamps are unsigned milliseconds and wrap every 49.7 days.
+    if (drag_moved && (((long)time - drag_time) & 0xFFFFFFFFL) <= DRAG_MS) { return; }
+    drag_moved = true;
     drag_time = time;
     bool loose = try (c.floating || !tiled(selmon));
     if (drag_sizes) {

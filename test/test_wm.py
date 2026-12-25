@@ -188,6 +188,30 @@ def lock_restart(d):
 # --- the mouse ------------------------------------------------------------------------
 
 @test()
+def drag_timestamp(d):
+    """A drag can start in either half of the X server's 32-bit millisecond clock."""
+    w = d.win('a', 'dialog', 'size=300x200', 'at=100,100')
+    d.move(150, 150)
+    d.hold('alt')
+    d.press(1)
+    try:
+        # Let the grab reply arrive before sending motion with a chosen timestamp.
+        w.say('title grabbed')
+        d.until(lambda: client(d, 'a')['title'] == 'grabbed', 2, 'grab processed')
+        for stamp, pos in ((0x80000010, 200), (0xfffffff0, 250), (0x20, 300)):
+            event = protocol.event.MotionNotify(
+                time=stamp, root=d.root, window=d.root, child=X.NONE,
+                root_x=pos, root_y=pos, event_x=pos, event_y=pos,
+                state=X.Button1Mask | X.Mod1Mask, same_screen=1, detail=0)
+            d.root.send_event(event, event_mask=X.PointerMotionMask)
+            d.d.sync()
+            d.until(lambda: d.geometry(w.id)[:2] == (pos - 50, pos - 50),
+                    2, f'drag moved at {stamp:#x}')
+    finally:
+        d.lift(1)
+        d.release('alt')
+
+@test()
 def quick_click(d):
     """alt+click without a pause must not leave the window stuck to the pointer."""
     a = d.win('a', 'dialog', 'size=300x200', 'at=100,100'); d.win('b', 'dialog', 'size=300x200', 'at=500,100'); settle(d)
