@@ -243,6 +243,67 @@ def quick_click(d):
 
 # --- windows that are special --------------------------------------------------------
 
+def remove_property(d, app, atom):
+    w = d.d.create_resource_object('window', app.id)
+    w.delete_property(atom)
+    w.set_wm_name('ready')
+    d.d.sync()
+    d.until(lambda: client(d, app.name)['title'] == 'ready', 2, 'property changes processed')
+
+@test()
+def withdrawn_hints(d):
+    """A dialog that removes its input hint accepts direct focus again."""
+    owner = d.win('owner')
+    dialog = d.win('dialog', f'transient={owner.id}', 'noinput')
+    eq(client(d, 'dialog')['neverFocus'], True)
+    d.until(lambda: d.focused() == 'owner', 2, 'owner focused')
+    remove_property(d, dialog, Xatom.WM_HINTS)
+    d.rq('client/focus', window=hex(dialog.id))
+    eq(client(d, 'dialog')['neverFocus'], False)
+    d.until(lambda: d.focused() == 'dialog', 2, 'dialog accepted keyboard focus')
+
+@test()
+def withdrawn_protocols(d):
+    """A no-input dialog that drops WM_TAKE_FOCUS cannot take focus."""
+    owner = d.win('owner')
+    dialog = d.win('dialog', f'transient={owner.id}', 'noinput', 'takefocus')
+    d.rq('client/focus', window=hex(owner.id))
+    remove_property(d, dialog, d.atom('WM_PROTOCOLS'))
+    d.rq('client/focus', window=hex(dialog.id))
+    eq(client(d, 'owner')['focused'], True)
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], owner.id)
+
+@test()
+def withdrawn_urgency(d):
+    """Focusing a window must not put withdrawn WM_HINTS back."""
+    app = d.win('app')
+    d.win('editor')
+    app.say('activate')
+    d.until(lambda: d.prop(app.id, 'WM_HINTS')[0] & 256, 2, 'attention requested')
+    eq(d.focused(), 'editor')
+    remove_property(d, app, Xatom.WM_HINTS)
+    d.rq('client/focus', window=hex(app.id))
+    d.until(lambda: d.focused() == 'app', 2, 'app focused')
+    eq(d.prop(app.id, 'WM_HINTS'), None)
+
+@test()
+def activate_on_map(d):
+    """A hidden transient may ask for attention immediately after mapping."""
+    owner = d.win('owner')
+    d.rq('tag/create')
+    editor = d.win('editor')
+    dialog = d.win('dialog', f'transient={owner.id}', 'activate')
+    eq(client(d, 'dialog')['tags'], client(d, 'owner')['tags'])
+    eq(client(d, 'dialog')['visible'], False)
+    d.until(lambda: d.prop(dialog.id, 'WM_HINTS')[0] & 256, 2, 'dialog flagged urgent')
+    eq(d.focused(), 'editor')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], editor.id)
+    d.rq('tag/view', index=0)
+    d.until(lambda: d.focused() == 'dialog', 2, 'dialog focused')
+    eq(d.prop(dialog.id, 'WM_HINTS')[0] & 256, 0)
+    d.drop('dialog')
+    d.until(lambda: d.focused() == 'owner', 2, 'focus back with owner')
+
 @test()
 def widget(d):
     """A widget is on every workspace, above, never focused, and occupies none."""

@@ -73,7 +73,8 @@ void on_property(int win, int atom, bool deleted) {
     Client@ c = try find_any(win);
     int what = try question_for(atom);
     if (c == null || what < 0) { return; }
-    if (deleted && try c.managed && atom != A_SAVE_ARGV && atom != A_NET_NAME && atom != A_WM_NAME) { return; }
+    if (deleted && try c.managed && atom != A_SAVE_ARGV && atom != A_NET_NAME && atom != A_WM_NAME
+            && atom != A_WM_HINTS && atom != A_WM_PROTOCOLS) { return; }
     if (what == (int)P_TYPE) { try ask_about(c, P_STATE); }
     try ask_about(c, told_from(what));
 }
@@ -177,15 +178,14 @@ void on_enter(int win, int detail, int mode, int seq, int x, int y) {
 }
 
 void on_message(int at) {
-    Client@ c = try find_client(try get_int(xin, at + 4));
+    Client@ c = try find_any(try get_int(xin, at + 4));
     if (c == null) { return; }
     int kind = try get_int(xin, at + 8);
-    if (kind == A_NET_STATE) {
+    if (kind == A_NET_ACTIVE) { try request_activation(c); }
+    else if (kind == A_NET_STATE && try c.managed) {
         if (try (get_int(xin, at + 16) != A_NET_FULLSCREEN && get_int(xin, at + 20) != A_NET_FULLSCREEN)) { return; }
         int how = try get_int(xin, at + 12);
         try set_fullscreen(c, how == 1 || (how == 2 && !c.fullscreen));
-    } else if (kind == A_NET_ACTIVE) {
-        if (c != try selmon.sel && !(try c.urgent)) { try set_urgent(c, true); try draw_bars(); }
     }
 }
 
