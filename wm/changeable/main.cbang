@@ -252,6 +252,7 @@ bool update_monitors() {
         Monitor@ after = try m.next;
         dirty = true;
         try forget_monitor_saves(m);
+        for (int i = 0; i < try m.numtags; i++) { try placements_lost(m.tags[i].id); }
         while (try m.clients != null) {
             Client@ c = try m.clients;
             try detach(c);

@@ -510,6 +510,17 @@ def monitor_placement(d):
     d.rq('placement/cancel', placementToken=p['placementToken'])
     eq(tags(d)[1]['id'], p['tagId'])
 
+@test(screens=('1500x500',), xinerama=False)
+def monitor_pending(d):
+    """Removing a monitor deletes its workspaces, including placement destinations."""
+    split_screen(d)
+    def prepare(monitor):
+        return d.rq('placement/prepare', monitor=monitor, index=0, timeoutMs=10000)['placementToken']
+    here, away = prepare(0), prepare(1)
+    unplug_second(d)
+    eq(d.rq('placement/status', placementToken=here)['state'], 'pending')
+    eq(d.rq('placement/status', placementToken=away)['state'], 'failed')
+
 # --- the control socket: scripts that began as dwm's -------------------------------------
 
 def script(name, *more, screens=('960x600',)):
