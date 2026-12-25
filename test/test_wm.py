@@ -312,6 +312,33 @@ def drag_timestamp(d):
         d.release('alt')
 
 @test()
+def drag_scroll(d):
+    """An incidental wheel tick while moving a window does not release the drag."""
+    w = d.win('a', 'dialog', 'size=300x200', 'at=100,100')
+    d.move(150, 150)
+    d.hold('alt')
+    d.press(1)
+    try:
+        w.say('title grabbed')
+        d.until(lambda: client(d, 'a')['title'] == 'grabbed', 2, 'grab processed')
+        d.move(200, 200)
+        d.until(lambda: d.geometry(w.id)[:2] == (150, 150), 2, 'drag started')
+        for button, pos in ((4, 250), (5, 300), (3, 350)):
+            d.press(button)
+            d.lift(button)
+            def moved():
+                d.move(pos, pos)
+                return d.geometry(w.id)[:2] == (pos - 50, pos - 50)
+            d.until(moved, 2, f'drag continued after button {button}')
+    finally:
+        d.lift(1)
+        d.release('alt')
+    d.move(400, 400)
+    w.say('title released')
+    d.until(lambda: client(d, 'a')['title'] == 'released', 2, 'release processed')
+    eq(d.geometry(w.id)[:2], (300, 300), 'drag finished on button 1 release')
+
+@test()
 def quick_click(d):
     """alt+click without a pause must not leave the window stuck to the pointer."""
     a = d.win('a', 'dialog', 'size=300x200', 'at=100,100'); d.win('b', 'dialog', 'size=300x200', 'at=500,100'); settle(d)

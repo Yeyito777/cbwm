@@ -145,6 +145,7 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
         if (b.place != place || b.code != which || try clean(b.mods) != try clean(mods)) { continue; }
         drag_from_x = rootx; drag_from_y = rooty;
         try act(b.action, place == ON_TAGS && b.arg == 0 ? tag : b.arg, i);
+        if (dragged != null) { drag_button = which; }
     }
 }
 
@@ -161,6 +162,7 @@ Monitor@ monitor_of(int win, int x, int y) {
 Client@ dragged;
 bool drag_sizes;         // its corner, not its place
 bool drag_on;            // the pointer is ours
+int drag_button;         // only its release ends the drag
 int drag_from_x; int drag_from_y;
 int drag_x; int drag_y;  // where the window was
 int drag_time; bool drag_moved;
@@ -172,6 +174,7 @@ void begin_drag(bool sizes) {
     if (c == null || try c.fullscreen) { return; }
     try restack(selmon);
     dragged = c;
+    drag_button = 0;
     drag_sizes = sizes;
     drag_on = false;
     drag_x = try c.x; drag_y = try c.y;

@@ -25,7 +25,7 @@ void event(int at) {
         pointer_x = rx; pointer_y = ry;
         if (code == 2 || code == 3) { try on_key(detail, mods, code == 3); }
         if (code == 4 && dragged == null) { try on_button(win, s16(get_short(xin, at + 24)), detail, mods, rx, ry); }
-        if (code == 5 && dragged != null) { try end_drag(); }
+        if (code == 5 && dragged != null && (drag_button == 0 || detail == drag_button)) { try end_drag(); }
         if (code == 6) { try on_motion(win, rx, ry, try get_int(xin, at + 4)); }
         if (code == 7) { try on_enter(win, detail, try xin[at + 30], try full_seq(try get_short(xin, at + 2)), rx, ry); }
         return;
@@ -236,7 +236,11 @@ void answer(Ask a, int at, int size, bool ok) {
             drag_on = true;
             // A quick click was over before the pointer was ours, and nobody told us.
             try request(38, 0, 2); try w32(root); try ask(ASK_HELD, 0, a.c);
-        case ASK_HELD: if (ok && dragged != null && dragged == a.c && (try get_short(xin, at + 24) & 0x1F00) == 0) { print("a drag was over early"); try end_drag(); }
+        case ASK_HELD:
+            if (!ok || dragged == null || dragged != a.c) { return; }
+            // QueryPointer reports buttons 1 through 5 in bits 8 through 12.
+            int held = drag_button >= 1 && drag_button <= 5 ? 1 << (7 + drag_button) : 0x1F00;
+            if ((try get_short(xin, at + 24) & held) == 0) { print("a drag was over early"); try end_drag(); }
         default: return;
     }
 }
