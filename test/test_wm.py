@@ -148,9 +148,7 @@ def session_undocked(d):
     eq({c['title']: c['tags'] for c in d.rq('clients/list')['clients']}, {'both': 5, 'second': 2})
     eq(len(tags(d)), 3, 'only workspaces needed by the saved windows')
 
-@test(args=['--persist'])
-def session_siblings(d):
-    """Two windows from one process can request separate restores on the same tag."""
+def save_siblings(d):
     app = d.win('one', 'sibling=two')
     d.until(lambda: len(d.managed()) == 2, what='both windows managed')
     for c in d.rq('clients/list')['clients']:
@@ -162,6 +160,35 @@ def session_siblings(d):
     d.d.sync()
     d.until(lambda: all(c['title'] == 'saved' for c in d.rq('clients/list')['clients']),
             what='save requests processed')
+    return app
+
+@test(args=['--persist'])
+def session_upgrade(d):
+    """A live update must rewrite both siblings even if their save hashes are current."""
+    app = save_siblings(d)
+    def files():
+        return list(d.runtime.glob('*/*/*.save'))
+    d.until(lambda: len(files()) == 2, what='both commands saved')
+    # Recreate the single shared file and the missing migration fields of
+    # an older build. The two cached hashes survive the code change.
+    a, b = files()
+    a.rename(a.with_name(f'win-{app.p.pid}.save'))
+    b.unlink()
+    p = d.runtime / 'program'
+    for name in ('model', 'session', 'main'):
+        f = p / 'changeable' / f'{name}.cbang'
+        text = f.read_text().replace('save_by_window', 'new_save_by_window')
+        f.write_text(text.replace('save_names_checked', 'new_save_names_checked'))
+    old = program(d)
+    subprocess.run(['cbang', 'apply', str(p)], env=d.env, check=True)
+    eq(program(d), old)
+    d.until(lambda: len(files()) == 2, 2, 'both files rewritten without client changes')
+    eq(sorted(f.read_text().splitlines()[0].split('name=')[-1] for f in files()), ['one', 'two'])
+
+@test(args=['--persist'])
+def session_siblings(d):
+    """Two windows from one process can request separate restores on the same tag."""
+    save_siblings(d)
     eq(d.quit(), 0)
     eq(len(list(d.runtime.glob('*/*/*.save'))), 2, 'one file per window')
     d.start()

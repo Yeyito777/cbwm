@@ -3,6 +3,7 @@
 //   RUNTIME/<monitor's place>/<workspace>/<program>@<window>-<pid>.save
 // and what this program tells its successor when it is replaced.
 
+bool save_names_checked;
 bool session_dirty;             // write what changed, soon
 long session_due;
 const long SAVE_MS = 100L;
@@ -91,6 +92,9 @@ void save(Client@ c) { session_dirty = true; }
 // A live update or restart can inherit an old program-pid file.
 void migrate_save(Client@ c) {
     if (try c.save_by_window) { return; }
+    // Only one sibling could have owned the shared file, but all of
+    // them can have a cached hash. Write each window's own contents.
+    try c.savehash = 0L;
     if (try c.savemon < 0) { try c.save_by_window = true; return; }
     byte old[2048]; byte path[2048];
     try save_path(old, c);

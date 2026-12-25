@@ -69,6 +69,8 @@ void look_after() {
         for (Client@ c in Client) { if (try c.managed) { try grab_buttons(c, c == selmon.sel); } }
     }
     try paint_bars();
+    // A live update can inherit windows whose save paths still lack the window id.
+    if (persist && !save_names_checked) { save_names_checked = true; session_dirty = true; }
     if (session_dirty && !quitting) {
         if (session_due == 0L) { session_due = now + SAVE_MS; }
         if (now >= session_due) { try save_all(); } else { try wake_in(session_due - now); }
