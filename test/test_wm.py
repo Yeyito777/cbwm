@@ -582,6 +582,25 @@ def fullscreen_send(d):
     eq(d.focused(), 'f')
 
 @test(screens=('1500x500',), xinerama=False)
+def fullscreen_unplug(d):
+    """A focused fullscreen window must not end up behind another one on unplug."""
+    split_screen(d)
+    d.move(1100, 200)
+    d.rq('tag/view', monitor=1, index=0)
+    b = d.win('b', 'fullscreen')
+    wait_geometry(d, b, (800, 0, 700, 450, 0, True))
+    d.rq('tag/view', monitor=0, index=0)
+    a = d.win('a', 'fullscreen')
+    wait_geometry(d, a, (0, 0, 800, 500, 0, True))
+    d.key('alt+period')
+    d.until(lambda: d.focused() == 'b', what='focused second screen')
+    unplug_second(d)
+    wait_geometry(d, b, (0, 0, 800, 500, 0, True))
+    d.until(lambda: d.state()['stacking'][-1] == 'b', 2, 'focused window on top')
+    eq(d.focused(), 'b')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], b.id)
+
+@test(screens=('1500x500',), xinerama=False)
 def fullscreen_hotplug(d):
     """A screen change must preserve the size and position to return to."""
     w = d.win('f', 'dialog', 'at=100,80', 'size=310x210')
