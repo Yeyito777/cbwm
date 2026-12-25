@@ -349,7 +349,10 @@ session(void)
 
 	if ((dm = opendir(runtime))) {
 		while ((m = readdir(dm))) {
-			if (m->d_name[0] == '.' || !isdigit((unsigned char)m->d_name[0])
+			const char *x = m->d_name;
+			if (*x == '-')
+				x++;
+			if (!isdigit((unsigned char)*x)
 			|| !withpath(a, sizeof a, "%s/%s", runtime, m->d_name) || !(dt = opendir(a)))
 				continue;
 			while ((t = readdir(dt))) {

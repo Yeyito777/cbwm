@@ -631,6 +631,25 @@ def fullscreen_save(d):
         saved = d.until(saved_fullscreen, what='saved fullscreen window')
         eq((int(saved['isfloating']), tuple(int(saved[k]) for k in 'xywh')), (bool(opts), before), name)
 
+@test(screens=('800x950',), xinerama=False, args=['--persist'])
+def session_negative_x(d):
+    """A screen to the left of the root origin also has a saved session."""
+    for name, where, output in [('A', '800/200x500/120+0+0', 'default'), ('B', '700/200x450/120+-50+500', 'none')]:
+        subprocess.run(['xrandr', '--setmonitor', name, where, output], env=d.env, capture_output=True, check=True)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 2, what='second monitor')
+    d.rq('tag/create', monitor=1)
+    w = d.win('movie', 'fullscreen')
+    wait_geometry(d, w, (-50, 500, 700, 450, 0, True))
+    w.say(f'save {HERE / "win"} stay name=movie')
+    d.until(lambda: list(d.runtime.glob('-50x500+700+450/2/*.save')), what='saved on lower monitor')
+    eq(d.quit(), 0)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='fullscreen window returned')
+    c = d.rq('clients/list')['clients'][0]
+    eq((c['monitor'], c['tags'], c['fullscreen']), (1, 2, True))
+    d.rq('tag/view', monitor=1, index=1)
+    d.until(lambda: d.geometry(int(c['win'], 16)) == (-50, 500, 700, 450, 0, True), what='restored geometry')
+
 @test(screens=('1500x500',), xinerama=False, args=['--persist'])
 def monitor_saves(d):
     """When a screen changes its geometry or disappears, no stale launch files remain."""
