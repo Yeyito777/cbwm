@@ -52,6 +52,46 @@ def restart(d):
         same(a, snapshot(d), 'after a restart'); eq(int((d.shot() != shot).sum()), 0, 'pixels that changed')
     eq(d.wm.poll(), None, 'the starter lives'); return f'back in {back * 1e3:.0f} ms'
 
+@test()
+def restart_attention(d):
+    """Taking over the desktop should not briefly focus an urgent background client."""
+    owner = d.win('owner')
+    dialog = d.win('dialog', f'transient={owner.id}')
+    d.until(lambda: d.focused() == 'dialog', 2, 'dialog focused')
+    owner.say('activate')
+    d.until(lambda: d.prop(owner.id, 'WM_HINTS')[0] & 256, 2, 'owner urgent')
+    w = d.d.create_resource_object('window', owner.id)
+    w.change_attributes(event_mask=X.FocusChangeMask)
+    d.d.sync()
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(d.focused(), 'dialog')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], dialog.id)
+    events = [d.d.next_event() for _ in range(d.d.pending_events())]
+    eq(([e.window.id for e in events if e.type == X.FocusIn], d.prop(owner.id, 'WM_HINTS')[0] & 256),
+       ([], 256), 'temporary focus and urgency')
+    d.drop('dialog')
+    d.until(lambda: d.focused() == 'owner', 2, 'owner focused')
+    eq(d.prop(owner.id, 'WM_HINTS')[0] & 256, 0)
+
+@test()
+def restart_take_focus(d):
+    """A client waiting for WM_TAKE_FOCUS must not become active just on restart."""
+    owner = d.win('owner')
+    dialog = d.win('dialog', f'transient={owner.id}', 'noinput', 'takefocus', 'at=50,50')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], owner.id)
+    eq(client(d, 'owner')['focused'], True)
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], owner.id)
+    eq(client(d, 'owner')['focused'], True)
+    eq(d.focused(), 'owner')
+    d.rq('client/focus', window=hex(dialog.id))
+    eq(client(d, 'dialog')['focused'], True)
+    d.until(lambda: d.prop(d.root, '_NET_ACTIVE_WINDOW')[0] == dialog.id, 2, 'dialog active')
+
 @test(wm='COPY:/usr/local/bin/dwm')
 def from_dwm(d):
     """dwm restarts into cbwm in place, and back."""
