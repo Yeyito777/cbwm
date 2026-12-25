@@ -340,29 +340,35 @@ def screens(d):
 
 # --- fullscreen ----------------------------------------------------------------------
 
+def wait_geometry(d, w, expected):
+    # IPC may report the new state before the X server has received the resize.
+    d.until(lambda: d.geometry(w.id) == expected, what=f'{w.name} at {expected}')
+
 @test()
 def fullscreen_request(d):
     """A fullscreen client can request another size without actually leaving fullscreen."""
     w = d.win('f', 'dialog', 'at=100,80', 'size=310x210')
-    before = d.geometry(w.id)
+    before = (100, 80, 310, 210, 1, True)
+    wait_geometry(d, w, before)
     w.say('full 1')
     w.say('configure 50 60 400 300')
     w.say('title resized')
     d.until(lambda: client(d, 'f')['title'] == 'resized', what='configure request processed')
-    eq(d.geometry(w.id), (0, 0, d.width, d.height, 0, True))
+    wait_geometry(d, w, (0, 0, d.width, d.height, 0, True))
     w.say('full 0')
     d.until(lambda: not client(d, 'f')['fullscreen'], what='left fullscreen')
-    eq(d.geometry(w.id), before)
+    wait_geometry(d, w, before)
 
 @test()
 def fullscreen_dialog(d):
     """Dialogs and fixed-size windows that start fullscreen should still float afterwards."""
     for name, opts in [('dialog', ['dialog']), ('fixed', ['min=310x210', 'max=310x210'])]:
         w = d.win(name, *opts, 'fullscreen', 'at=100,80', 'size=310x210')
-        eq(d.geometry(w.id), (0, 0, d.width, d.height, 0, True))
+        wait_geometry(d, w, (0, 0, d.width, d.height, 0, True))
         w.say('full 0')
         d.until(lambda: not client(d, name)['fullscreen'], what='left fullscreen')
-        eq((client(d, name)['floating'], d.geometry(w.id)), (True, (100, 80, 310, 210, 1, True)), name)
+        eq(client(d, name)['floating'], True, name)
+        wait_geometry(d, w, (100, 80, 310, 210, 1, True))
 
 def split_screen(d):
     for name, where, output in [('A', '800/200x500/120+0+0', 'default'), ('B', '700/200x450/120+800+0', 'none')]:
@@ -375,10 +381,10 @@ def fullscreen_send(d):
     """Sending a fullscreen window moves it to the destination screen."""
     split_screen(d)
     w = d.win('f', 'fullscreen')
-    eq(d.geometry(w.id), (0, 0, 800, 500, 0, True))
+    wait_geometry(d, w, (0, 0, 800, 500, 0, True))
     d.key('alt+shift+period')
     d.until(lambda: client(d, 'f')['monitor'] == 1, what='moved to second monitor')
-    d.until(lambda: d.geometry(w.id) == (800, 0, 700, 450, 0, True), what='covers second monitor')
+    wait_geometry(d, w, (800, 0, 700, 450, 0, True))
     w.say('title moved')
     d.until(lambda: client(d, 'f')['title'] == 'moved', what='crossings processed')
     eq(d.focused(), 'f')
@@ -387,20 +393,22 @@ def fullscreen_send(d):
 def fullscreen_hotplug(d):
     """A screen change must preserve the size and position to return to."""
     w = d.win('f', 'dialog', 'at=100,80', 'size=310x210')
-    before = d.geometry(w.id)
+    before = (100, 80, 310, 210, 1, True)
+    wait_geometry(d, w, before)
     w.say('full 1')
     d.until(lambda: client(d, 'f')['fullscreen'], what='entered fullscreen')
     split_screen(d)
-    eq(d.geometry(w.id), (0, 0, 800, 500, 0, True))
+    wait_geometry(d, w, (0, 0, 800, 500, 0, True))
     w.say('full 0')
     d.until(lambda: not client(d, 'f')['fullscreen'], what='left fullscreen')
-    eq(d.geometry(w.id), before)
+    wait_geometry(d, w, before)
 
 @test(args=['--persist'])
 def fullscreen_save(d):
     """A saved session needs the window's place and layout before it went fullscreen."""
     for name, opts in [('float', ['dialog', 'at=110,80', 'size=300x200']), ('tile', [])]:
         w = d.win(name, *opts)
+        d.until(lambda: d.geometry(w.id)[-1], what="mapped")
         before = d.geometry(w.id)[:4]
         w.say(f'save {HERE / "win"} stay name={name}')
         w.say('full 1')
