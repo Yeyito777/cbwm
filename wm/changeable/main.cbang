@@ -297,7 +297,7 @@ void screens_changed() {
 void told_pointer(int x, int y) {
     pointer_x = x; pointer_y = y;
     if (mons == null || locked != null) { return; }
-    Monitor@ m = try monitor_at(x, y, 1, 1);
+    Monitor@ m = try pointer_monitor(x, y);
     if (m == selmon) { return; }
     if (boot != RUNNING) { selmon = m; return; }
     try switch_monitor(m);
@@ -307,7 +307,7 @@ void told_pointer(int x, int y) {
 void set_up() {
     bool changed = try update_monitors();
     selmon = mons;
-    selmon = try monitor_at(pointer_x, pointer_y, 1, 1);
+    selmon = try pointer_monitor(pointer_x, pointer_y);
     int face = try new_id();
     try request(45, 0, 5); try w32(face); try w16(6); try w16(0); try w_text("cursor", 6);
     cursor_normal = try standard_cursor(face, 68);

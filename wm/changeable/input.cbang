@@ -151,7 +151,7 @@ void on_button(int win, int x, int which, int mods, int rootx, int rooty) {
 
 // The monitor a window is on; for the root, the one the pointer is on.
 Monitor@ monitor_of(int win, int x, int y) {
-    if (win == root) { return try monitor_at(x, y, 1, 1); }
+    if (win == root) { return try pointer_monitor(x, y); }
     for (Monitor@ m = mons; m != null; m = try m.next) { if (try m.barwin == win) { return m; } }
     Client@ c = try find_client(win);
     return c != null ? try c.mon : selmon;

@@ -143,7 +143,15 @@ Monitor@ find_monitor(int num) {
 int min_i(int a, int b) { return a < b ? a : b; }
 int max_i(int a, int b) { return a > b ? a : b; }
 
-// The monitor most of a rectangle is on.
+// A pointer can be over the bar or a fullscreen window covering it.
+Monitor@ pointer_monitor(int x, int y) {
+    for (Monitor@ m = mons; m != null; m = try m.next) {
+        if (try (x >= m.mx && x < m.mx + m.mw && y >= m.my && y < m.my + m.mh)) { return m; }
+    }
+    return selmon;
+}
+
+// The monitor whose work area contains most of a dragged window.
 Monitor@ monitor_at(int x, int y, int w, int h) {
     Monitor@ best = selmon;
     int area = 0;

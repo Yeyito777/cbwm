@@ -600,6 +600,34 @@ def fullscreen_unplug(d):
     eq(d.focused(), 'b')
     eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], b.id)
 
+@test(screens=('800x950',), xinerama=False)
+def fullscreen_pointer(d):
+    """The pointer may be over the top of a fullscreen window where the bar usually is."""
+    def randr(*opts):
+        subprocess.run(['xrandr', *opts], env=d.env, capture_output=True, check=True)
+    randr('--setmonitor', 'A', '800/200x500/120+0+0', 'default')
+    randr('--setmonitor', 'B', '700/200x450/120+50+500', 'none')
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 2, what='lower monitor')
+    d.rq('tag/view', monitor=0, index=0)
+    d.win('top', 'fullscreen')
+    d.rq('tag/view', monitor=1, index=0)
+    bottom = d.win('bottom', 'fullscreen')
+    wait_geometry(d, bottom, (50, 500, 700, 450, 0, True))
+    d.move(150, 505)
+    d.key('alt+period')
+    d.until(lambda: d.focused() == 'top', what='keyboard on upper monitor')
+    # Present the resize as one change to the WM.
+    pid = program(d)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        randr('--delmonitor', 'B')
+        randr('--setmonitor', 'B', '690/200x450/120+60+500', 'none')
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    wait_geometry(d, bottom, (60, 500, 690, 450, 0, True))
+    eq(d.root.query_pointer().child.id, bottom.id)
+    d.until(lambda: d.focused() == 'bottom', 2, 'focus follows pointer after resize')
+
 @test(screens=('1500x500',), xinerama=False)
 def fullscreen_hotplug(d):
     """A screen change must preserve the size and position to return to."""
