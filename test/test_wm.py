@@ -75,6 +75,23 @@ def restart_attention(d):
     d.until(lambda: d.focused() == 'owner', 2, 'owner focused')
     eq(d.prop(owner.id, 'WM_HINTS')[0] & 256, 0)
 
+@test()
+def restart_take_focus(d):
+    """A client waiting for WM_TAKE_FOCUS must not become active just on restart."""
+    owner = d.win('owner')
+    dialog = d.win('dialog', f'transient={owner.id}', 'noinput', 'takefocus', 'at=50,50')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], owner.id)
+    eq(client(d, 'owner')['focused'], True)
+    old = program(d)
+    d.wm.send_signal(signal.SIGUSR1)
+    d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], owner.id)
+    eq(client(d, 'owner')['focused'], True)
+    eq(d.focused(), 'owner')
+    d.rq('client/focus', window=hex(dialog.id))
+    eq(client(d, 'dialog')['focused'], True)
+    d.until(lambda: d.prop(d.root, '_NET_ACTIVE_WINDOW')[0] == dialog.id, 2, 'dialog active')
+
 @test(wm='COPY:/usr/local/bin/dwm')
 def from_dwm(d):
     """dwm restarts into cbwm in place, and back."""
