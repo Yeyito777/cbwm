@@ -590,7 +590,9 @@ void sort_stacks() {
         Client@ last = null;
         for (int i = n - 1; i >= 0; i--) { Client@ c = try order[i]; try c.snext = last; last = c; }
         try m.stack = last;
-        Client@ sel = last;
+        // A missing monitor may have brought separate workspaces into view together.
+        try lower_covered_tiles(m);
+        Client@ sel = try m.stack;
         while (sel != null && !(try visible(sel) && try focusable(sel))) { sel = try sel.snext; }
         try m.sel = sel;
     }

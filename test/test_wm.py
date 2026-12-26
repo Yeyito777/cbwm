@@ -165,6 +165,64 @@ def restart_undocked(d):
     eq(sorted(c['title'] for c in d.rq('clients/list')['clients']), ['kept', 'other'])
     eq(len(records), 2)
 
+@test(wm='COPY:' + CBWM, screens=('1500x500',), xinerama=False, args=['--persist'])
+def restart_covered_tile(d):
+    """On restart, a missing monitor can collapse two workspaces into one."""
+    split_screen(d)
+    d.rq('tag/view', monitor=1, index=0)
+    movie = d.win('movie', 'fullscreen')
+    d.rq('tag/create', monitor=1)
+    d.win('tiled')
+    d.until(lambda: d.focused() == 'tiled', what='tile on second workspace')
+    undock_during_restart(d)
+    wait_geometry(d, movie, (0, 0, 800, 500, 0, True))
+    eq(client(d, 'tiled')['tags'], 1)
+    eq(d.state()['stacking'][-1], 'movie')
+    d.until(lambda: d.focused() == 'movie', 2, 'visible movie focused after restart')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], movie.id)
+
+def resume_with_movie(d, name, *opts):
+    split_screen(d)
+    first = d.win(name, *opts)
+    d.move(1100, 200)  # keep the pointer off the remaining screen during restore
+    d.rq('tag/view', monitor=1, index=0)
+    movie = d.win('movie', 'fullscreen')
+    # Give the movie a lower saved focus position than the window on monitor 0.
+    d.rq('tag/create', monitor=1)
+    d.win('unsaved')
+    # Restore the movie last so a late fullscreen raise is exercised reliably.
+    ready = d.dir / 'ready'
+    first.say(f'save {HERE / "win"} stay name={name}')
+    movie.say(f"save timeout 8 sh -c 'until test -f {ready}; do sleep .02; done' && exec {HERE / 'win'} stay name=movie")
+    d.until(lambda: len(list(d.runtime.glob('*/*/*.save'))) == 2, what='both saved')
+    eq(d.quit(), 0)
+    subprocess.run(['xrandr', '--delmonitor', 'B'], env=d.env, capture_output=True, check=True)
+    d.start()
+    d.until(lambda: len(d.managed()) == 1, what='first window restored')
+    ready.touch()
+    d.until(lambda: len(d.managed()) == 2, what='both restored')
+    ids = {c['title']: int(c['win'], 16) for c in d.rq('clients/list')['clients']}
+    d.until(lambda: d.geometry(ids['movie']) == (0, 0, 800, 500, 0, True), what='movie fills screen')
+    return ids
+
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def session_covered_tile(d):
+    """Focus positions from different screens cannot put a tile above fullscreen."""
+    ids = resume_with_movie(d, 'tiled')
+    d.until(lambda: d.d.get_input_focus().focus.id == ids['movie'], 2, 'visible movie focused after resume')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], ids['movie'])
+
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def session_covered_dialog(d):
+    """A floating dialog that keeps focus must stay above a restored movie."""
+    ids = resume_with_movie(d, 'prompt', 'dialog', 'at=100,100', 'size=300x200')
+    def on_top():
+        stack = [w.id for w in d.root.query_tree().children if w.id in ids.values()]
+        return stack == [ids['movie'], ids['prompt']]
+    d.until(on_top, 2, 'prompt visible above movie')
+    eq(d.d.get_input_focus().focus.id, ids['prompt'])
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], ids['prompt'])
+
 @test(screens=('1500x500',), xinerama=False, args=['--persist'])
 def session_undocked(d):
     """Windows saved on a missing screen still need their workspaces on the survivor."""

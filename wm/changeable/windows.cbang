@@ -377,7 +377,13 @@ void manage(Client@ c) {
         if (r >= 0 && try restores[r].fullscreen) { try set_fullscreen(c, true); }
         // During takeover let_in() restores the stack before giving focus.
         // Focusing intermediate windows here would clear their urgency.
-        if (!settling) { try focus(null); }
+        if (!settling) {
+            // Saved stack positions from separate screens can now overlap.
+            if (r >= 0 && try (visible(c) && (!c.floating || c.fullscreen))) { try lower_covered_tiles(m); }
+            try focus(null);
+            // A late fullscreen restore can have raised itself over a focused dialog.
+            if (r >= 0 && m == selmon && try (c.fullscreen && m.sel != c)) { try restack(m); }
+        }
     }
     if (requested_focus) { try request_activation(c); }
     if (r >= 0) { try restores[r].used = false; }
