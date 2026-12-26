@@ -852,6 +852,26 @@ def wait_geometry(d, w, expected):
     # IPC may report the new state before the X server has received the resize.
     d.until(lambda: d.geometry(w.id) == expected, what=f'{w.name} at {expected}')
 
+@test(screens=('1500x950',), xinerama=False)
+def configure_transient(d):
+    """A transient can move within an offset monitor using root coordinates."""
+    for name, where, output in [('A', '800/200x500/120+0+0', 'default'), ('B', '700/200x450/120+800+500', 'none')]:
+        subprocess.run(['xrandr', '--setmonitor', name, where, output], env=d.env, capture_output=True, check=True)
+    d.until(lambda: len(d.rq('monitors/list')['monitors']) == 2, what='second monitor')
+    d.rq('tag/view', monitor=1, index=0)
+    owner = d.win('owner')
+    prompt = d.win('prompt', f'transient={owner.id}', 'at=920,610', 'size=300x200')
+    wait_geometry(d, prompt, (920, 610, 300, 200, 1, True))
+    # The requested size fits here, even though the previous size would not.
+    prompt.say('configure 1300 830 180 100')
+    wait_geometry(d, prompt, (1300, 830, 180, 100, 1, True))
+    # Only the axis outside this monitor needs the relative fallback.
+    prompt.say('configure 955 140 200 120')
+    wait_geometry(d, prompt, (955, 640, 200, 120, 1, True))
+    prompt.say('configure 120 610 200 120')
+    wait_geometry(d, prompt, (920, 610, 200, 120, 1, True))
+    eq(client(d, 'prompt')['monitor'], 1)
+
 @test()
 def fullscreen_request(d):
     """A fullscreen client can request another size without actually leaving fullscreen."""
