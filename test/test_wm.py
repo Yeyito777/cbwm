@@ -224,6 +224,36 @@ def session_covered_dialog(d):
     eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], ids['prompt'])
 
 @test(screens=('1500x500',), xinerama=False, args=['--persist'])
+def session_covered_order(d):
+    """Closing a restored movie returns focus to the last tile used under it."""
+    split_screen(d)
+    d.win('movie', 'fullscreen')
+    d.rq('tag/create', monitor=0)
+    for name in ('older', 'recent'):
+        w = d.win(name)
+        d.rq('client/tag', window=hex(w.id), index=0, mode='add')
+    d.until(lambda: d.focused() == 'recent', what='recent tile focused on second workspace')
+    # Both tiles also belong to the movie's workspace, the first one on resume.
+    order = ('recent', 'movie', 'older')
+    for name in order:
+        gate = d.dir / name
+        d.windows[name].say(f"save timeout 8 sh -c 'until test -f {gate}; do sleep .02; done' && exec {HERE / 'win'} stay name={name}")
+    d.until(lambda: len(list(d.runtime.glob('*/*/*.save'))) == 3, what='three saved windows')
+    eq(d.quit(), 0)
+    d.move(1100, 200)  # No pointer crossing when the movie appears.
+    d.start()
+    d.rq('tag/view', monitor=0, index=0)
+    for i, name in enumerate(order, 1):
+        (d.dir / name).touch()
+        d.until(lambda: len(d.managed()) == i, what=f'{name} returned')
+    ids = {c['title']: int(c['win'], 16) for c in d.rq('clients/list')['clients']}
+    d.until(lambda: d.d.get_input_focus().focus.id == ids['movie'], what='movie focused')
+    d.key('alt+shift+c')
+    d.until(lambda: ids['movie'] not in d.managed(), what='movie closed')
+    d.until(lambda: d.d.get_input_focus().focus.id == ids['recent'], 2, 'last tile focused')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], ids['recent'])
+
+@test(screens=('1500x500',), xinerama=False, args=['--persist'])
 def session_undocked(d):
     """Windows saved on a missing screen still need their workspaces on the survivor."""
     split_screen(d)
