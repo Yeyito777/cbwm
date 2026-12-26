@@ -53,7 +53,7 @@ int pointer_x; int pointer_y;
 
 void on_map_request(int win) {
     Client@ c = try find_any(win);
-    if (c == null) { try announce(win); return; }
+    if (c == null) { try announce(win, false); return; }
     try c.scanned = false;               // found at the start, and now it wants to be seen
 }
 
@@ -217,9 +217,8 @@ void answer(Ask a, int at, int size, bool ok) {
             for (int i = 0; ok && i < try get_short(xin, at + 16); i++) {
                 int win = try get_int(xin, at + 32 + 4 * i);
                 if ((win & ~id_mask) == id_base) { continue; }      // our own
-                try announce(win);
-                Client@ c = try find_any(win);
-                if (c != null) { try c.scanned = true; }
+                // A MapRequest may already be waiting for this window.
+                try announce(win, true);
             }
         case ASK_ATTRIBUTES:
             if (!alive(a.c)) { return; }
