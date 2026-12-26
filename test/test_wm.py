@@ -52,30 +52,52 @@ def restart(d):
         same(a, snapshot(d), 'after a restart'); eq(int((d.shot() != shot).sum()), 0, 'pixels that changed')
     eq(d.wm.poll(), None, 'the starter lives'); return f'back in {back * 1e3:.0f} ms'
 
-@test(args=['--persist'])
-def restart_withdraw(d):
-    """A dialog dismissed while the new manager scans it must stay withdrawn."""
-    owner = d.win('owner')
-    prompt = d.win('prompt', f'transient={owner.id}')
-    w = d.d.create_resource_object('window', prompt.id)
+def restart_until_read(d, w):
+    """Return when the successor reads this window's handover property."""
     w.change_attributes(event_mask=X.PropertyChangeMask)
     handover = d.atom('_DWM_RESTART')
     d.d.sync()
     old = program(d)
     eq(int((d.runtime / 'pid').read_text()), d.wm.pid)
     subprocess.run([CBWM, 'restart'], env=d.env, check=True, timeout=5)
-    # The successor reads and deletes the property after querying map state.
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if not d.d.pending_events():
             select.select([d.d], [], [], max(0, deadline - time.monotonic()))
             continue
         e = d.d.next_event()
-        if e.type == X.PropertyNotify and e.window.id == prompt.id and e.atom == handover and e.state == X.PropertyDelete:
-            prompt.say('withdraw')
-            break
-    else:
-        raise AssertionError('dialog handover was not read')
+        if e.type == X.PropertyNotify and e.window.id == w.id and e.atom == handover and e.state == X.PropertyDelete:
+            return old
+    raise AssertionError('handover property was not read')
+
+@test(args=['--persist'])
+def restart_map(d):
+    """A new map request may reach the successor before its startup window list."""
+    owner = d.win('owner')
+    w = d.root.create_window(100, 100, 300, 200, 0, X.CopyFromParent, X.InputOutput, X.CopyFromParent)
+    w.set_wm_name('opening')
+    w.set_wm_class('opening', 'Win')
+    try:
+        old = restart_until_read(d, d.root)
+        w.map()
+        d.d.flush()
+        d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
+        d.until(lambda: set(d.managed()) == {owner.id, w.id} and d.geometry(w.id)[5],
+                2, 'new window managed and mapped')
+        eq(sorted(d.prop(d.root, '_NET_CLIENT_LIST')), sorted([owner.id, w.id]))
+    finally:
+        w.destroy()
+        d.d.sync()
+
+@test(args=['--persist'])
+def restart_withdraw(d):
+    """A dialog dismissed while the new manager scans it must stay withdrawn."""
+    owner = d.win('owner')
+    prompt = d.win('prompt', f'transient={owner.id}')
+    w = d.d.create_resource_object('window', prompt.id)
+    # The successor reads the dialog's property after querying map state.
+    old = restart_until_read(d, w)
+    prompt.say('withdraw')
     new = d.win('new', managed=False)
     d.until(lambda: not os.path.exists(f'/proc/{old}') and d.listening(), 10, 'restarted')
     d.until(lambda: set(d.managed()) == {owner.id, new.id} and not d.geometry(prompt.id)[5],

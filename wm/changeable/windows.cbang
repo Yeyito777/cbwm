@@ -14,10 +14,11 @@ const int EV_ENTER = 0x10;
 const int EV_FOCUS = 0x200000;
 
 // Ask everything there is to know about a new window, in one go.
-void announce(int win) {
+void announce(int win, bool scanned) {
     if (try find_any(win) != null) { return; }
     Client@ c = try new Client;
     try c.win = win;
+    try c.scanned = scanned;
     try c.since = now;
     try c.restoretile = -1;
     try c.restorestack = -1;
