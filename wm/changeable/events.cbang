@@ -211,7 +211,7 @@ void answer(Ask a, int at, int size, bool ok) {
             if (a.arg == 2) { XKB = first; xkb_event = first != 0 ? try xin[at + 10] : 0; }
         case ASK_KEYMAP: if (ok) { try told_keymap(at, size); }
         case ASK_MODIFIERS: if (ok) { try told_modifiers(at); }
-        case ASK_POINTER: if (ok) { try told_pointer(try s16(try get_short(xin, at + 16)), try s16(try get_short(xin, at + 18))); }
+        case ASK_POINTER: if (ok) { try told_pointer(try s16(try get_short(xin, at + 16)), try s16(try get_short(xin, at + 18)), a.arg); }
         case ASK_SCREENS: try told_screens(at, ok ? try get_int(xin, at + 8) : 0);
         case ASK_TREE:
             for (int i = 0; ok && i < try get_short(xin, at + 16); i++) {

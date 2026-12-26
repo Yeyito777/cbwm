@@ -131,7 +131,7 @@ void step_boot() {
         try ask_property(root, A_WM_NAME, 64, false, (int)P_STATUS, null);
         try ask_property(root, A_HANDOVER, 16384, true, (int)P_OLD_STATE, null);
         try ask_property(root, A_NET_CLIENTS, 512, false, (int)P_OLD_LIST, null);
-        try request(38, 0, 2); try w32(root); try ask(ASK_POINTER, 0, null);
+        try ask_pointer();
         try ask_screens();
         if (XKB != 0) {
             // a held key repeats as presses, without releases in between
@@ -187,7 +187,10 @@ void ask_screens() {
     else { try ask_pointer(); screens_n = 0; screens_new = true; if (boot == RUNNING) { try screens_changed(); } }
 }
 
-void ask_pointer() { try request(38, 0, 2); try w32(root); try ask(ASK_POINTER, 0, null); }
+void ask_pointer() {
+    try request(38, 0, 2); try w32(root);
+    try ask(ASK_POINTER, selmon == null ? 0 : try selmon.num, null);
+}
 
 int screens_n; int screen_at[16][4]; bool screens_new;
 
@@ -332,9 +335,11 @@ void screens_changed() {
     try draw_bars();
 }
 
-void told_pointer(int x, int y) {
+void told_pointer(int x, int y, int selected) {
     pointer_x = x; pointer_y = y;
     if (mons == null || locked != null) { return; }
+    // A monitor chosen while the screen-change query was in flight wins.
+    if (boot == RUNNING && try selmon.num != selected) { return; }
     Monitor@ m = try pointer_monitor(x, y);
     if (m == selmon) { return; }
     if (boot != RUNNING) { selmon = m; return; }
