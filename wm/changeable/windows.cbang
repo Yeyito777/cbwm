@@ -347,7 +347,7 @@ void manage(Client@ c) {
     try grab_buttons(c, false);
     if (try c.floating) { try raise(c.win); }
     bool background = try (c.neverfocus || c.nofocusmanage);
-    if (r >= 0) { try attach_restored(c, restores[r].tile, restores[r].stack); }
+    if (r >= 0) { try attach_restored(c, r); }
     else {
         try attach(c);
         // focus(null) and a restart both choose the first visible window

@@ -226,12 +226,17 @@ Monitor@ new_monitor() {
 // Unplugging can bring several workspaces into view together. A tile
 // under a fullscreen window cannot take focus until that window moves.
 // Keep the order of the tiles and of the dialogs above fullscreen.
-void lower_covered_tiles(Monitor@ m) {
-    if (!(try tiled(m))) { return; }
+Client@ last_covering_fullscreen(Monitor@ m) {
+    if (!(try tiled(m))) { return null; }
     Client@ last = null;
     for (Client@ c = try m.stack; c != null; c = try c.snext) {
         if (try (c.fullscreen && visible(c) && focusable(c))) { last = c; }
     }
+    return last;
+}
+
+void lower_covered_tiles(Monitor@ m) {
+    Client@ last = try last_covering_fullscreen(m);
     if (last == null) { return; }
     Client@ before = null;
     Client@ tail = last;

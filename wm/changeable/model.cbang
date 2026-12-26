@@ -200,7 +200,9 @@ void detach_stack(Client@ c) {
 }
 
 // Among the windows restored so far, by the place each had.
-void attach_restored(Client@ c, int tile, int stack) {
+void attach_restored(Client@ c, int r) {
+    int tile = try restores[r].tile;
+    int stack = try restores[r].stack;
     try c.restoretile = tile;
     try c.restorestack = stack;
     Client@ before = null;
@@ -208,8 +210,13 @@ void attach_restored(Client@ c, int tile, int stack) {
     while (p != null && !(try p.restoretile > tile)) { before = p; p = try p.next; }
     try c.next = p;
     if (before == null) { try c.mon.clients = c; } else { try before.next = c; }
+    // Earlier tiles may already have moved behind fullscreen. Compare a
+    // late tile with those tiles, even if the movie had a higher stack number.
     before = null;
-    p = try c.mon.stack;
+    if (!settling && try (!c.floating && !restores[r].fullscreen && visible(c))) {
+        before = try last_covering_fullscreen(c.mon);
+    }
+    p = before == null ? try c.mon.stack : try before.snext;
     while (p != null && !(try p.restorestack > stack)) { before = p; p = try p.snext; }
     try c.snext = p;
     if (before == null) { try c.mon.stack = c; } else { try before.snext = c; }
