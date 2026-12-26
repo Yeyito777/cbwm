@@ -366,6 +366,7 @@ void ipc_tag_client() {
     if (to < 0) { return; }
     if (to == 0) { try refuse_plain("client must belong to at least one tag"); return; }
     bool follow = try j_flag_or("follow", false);
+    bool was_visible = try visible(c);
     try tag_client(c, to);
     if (follow) {
         try switch_monitor(m);
@@ -373,13 +374,26 @@ void ipc_tag_client() {
         if (try focusable(c)) { try focus(c); }
         try arrange(m);     // view() does nothing if this workspace was already selected
     } else {
-        if (c == try m.sel && !(try visible(c))) {
+        Client@ sel = try m.sel;
+        // Restacking cannot raise a tile above a fullscreen client.
+        bool covered = try (c.fullscreen && focusable(c) && sel != null && !sel.floating && tiled(m));
+        if (c == sel && !(try visible(c))) {
             if (m == selmon) { try focus(null); }
             else {
                 Client@ next = try m.stack;
                 while (next != null && !(try visible(next) && try focusable(next))) { next = try next.snext; }
                 try m.sel = next;
                 session_dirty = true;
+            }
+        } else if (!was_visible && !covered && sel != null && try (visible(c) && visible(sel) && focusable(sel))) {
+            // A hidden window can precede the selection. Reveal it behind
+            // the selection so the next focus(null) keeps the same window.
+            for (Client@ p = try m.stack; p != null && p != sel; p = try p.snext) {
+                if (p != c) { continue; }
+                try detach_stack(c);
+                try c.snext = sel.snext;
+                try sel.snext = c;
+                break;
             }
         }
         try arrange(m);
