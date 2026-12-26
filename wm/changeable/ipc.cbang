@@ -375,6 +375,8 @@ void ipc_tag_client() {
         try arrange(m);     // view() does nothing if this workspace was already selected
     } else {
         Client@ sel = try m.sel;
+        // Restacking cannot raise a tile above a fullscreen client.
+        bool covered = try (c.fullscreen && focusable(c) && sel != null && !sel.floating && tiled(m));
         if (c == sel && !(try visible(c))) {
             if (m == selmon) { try focus(null); }
             else {
@@ -383,7 +385,7 @@ void ipc_tag_client() {
                 try m.sel = next;
                 session_dirty = true;
             }
-        } else if (!was_visible && sel != null && try (visible(c) && visible(sel) && focusable(sel))) {
+        } else if (!was_visible && !covered && sel != null && try (visible(c) && visible(sel) && focusable(sel))) {
             // A hidden window can precede the selection. Reveal it behind
             // the selection so the next focus(null) keeps the same window.
             for (Client@ p = try m.stack; p != null && p != sel; p = try p.snext) {

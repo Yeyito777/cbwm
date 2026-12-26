@@ -1259,35 +1259,51 @@ def placement_focus(d):
     d.rq('client/focus', window=hex(placed.id))
     d.until(lambda: d.focused() == 'background', 2, 'the placement can still be focused')
 
-def floating_workspace(d):
+def retag_workspace(d, tiled=False):
     split_screen(d)
     d.move(100, 5)
     d.win('left')
     d.rq('tag/create', monitor=1, select=False)
     d.rq('tag/view', monitor=1, index=0)
+    if tiled: return d.win('tiled')
     return d.win('front', 'dialog', 'at=890,60', 'size=450x330')
+
+def retag_on_other_monitor(d, w):
+    d.until(lambda: d.focused() == w.name, what='second monitor focused')
+    d.key('alt+comma')
+    d.until(lambda: d.focused() == 'left', what='keyboard on first monitor')
+    d.rq('client/tag', window=hex(w.id), index=1, follow=False)
+    d.rq('client/tag', window=hex(w.id), index=0, follow=False)
+    eq(d.focused(), 'left')
 
 @test(screens=('1500x500',), xinerama=False)
 def retag_focus(d):
     """Retagging on the other monitor must keep its visible selection on return."""
-    front = floating_workspace(d)
+    front = retag_workspace(d)
     editor = d.win('editor', 'dialog', 'at=920,100', 'size=250x160')
-    d.until(lambda: d.focused() == 'editor', what='editor focused')
-    d.key('alt+comma')
-    d.until(lambda: d.focused() == 'left', what='keyboard on first monitor')
-    d.rq('client/tag', window=hex(editor.id), index=1, follow=False)
-    d.rq('client/tag', window=hex(editor.id), index=0, follow=False)
+    retag_on_other_monitor(d, editor)
     eq(d.rq('monitors/list')['monitors'][1]['selectedClient'], hex(front.id))
-    eq(d.focused(), 'left')
     d.key('alt+period')
     d.until(lambda: d.focused() == 'front', 2, 'keyboard on visible window')
     eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], front.id)
     eq(d.state()['stacking'][-1], 'front')
 
 @test(screens=('1500x500',), xinerama=False)
+def retag_fullscreen(d):
+    """A tile cannot be raised over a fullscreen window revealed on its monitor."""
+    retag_workspace(d, tiled=True)
+    movie = d.win('movie', 'fullscreen')
+    retag_on_other_monitor(d, movie)
+    wait_geometry(d, movie, (800, 0, 700, 450, 0, True))
+    d.key('alt+period')
+    d.until(lambda: d.focused() == 'movie', 2, 'keyboard on visible movie')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], movie.id)
+    eq(d.state()['stacking'][-1], 'movie')
+
+@test(screens=('1500x500',), xinerama=False)
 def placement_retag_focus(d):
     """Revealing a background placement cannot give it focus on an unrelated close."""
-    front = floating_workspace(d)
+    front = retag_workspace(d)
     p = d.rq('placement/prepare', monitor=1, index=1, follow=False)
     editor = d.agent('editor', 'test', 'dialog', 'at=920,100', 'size=250x160',
                      DWM_PLACEMENT_TOKEN=p['placementToken'])
