@@ -61,7 +61,16 @@ void on_gone(int win, bool destroyed, bool sent) {
     try override_gone(win);
     Client@ c = try find_any(win);
     if (c == null) { return; }
-    if (!(try c.managed)) { if (destroyed) { try free c; } return; }
+    if (!(try c.managed)) {
+        if (destroyed) { try free c; }
+        else if (!sent && try (c.scanned && c.viewable && !c.unredirected)) {
+            // The window was withdrawn after the startup query, before let_in().
+            try c.viewable = false;
+            try c.iconic = false;
+            try set_wm_state(c, 0);
+        }
+        return;
+    }
     if (sent) { try set_wm_state(c, 0); return; }
     try unmanage(c, destroyed);
 }
