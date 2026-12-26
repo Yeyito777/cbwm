@@ -1259,6 +1259,48 @@ def placement_focus(d):
     d.rq('client/focus', window=hex(placed.id))
     d.until(lambda: d.focused() == 'background', 2, 'the placement can still be focused')
 
+def floating_workspace(d):
+    split_screen(d)
+    d.move(100, 5)
+    d.win('left')
+    d.rq('tag/create', monitor=1, select=False)
+    d.rq('tag/view', monitor=1, index=0)
+    return d.win('front', 'dialog', 'at=890,60', 'size=450x330')
+
+@test(screens=('1500x500',), xinerama=False)
+def retag_focus(d):
+    """Retagging on the other monitor must keep its visible selection on return."""
+    front = floating_workspace(d)
+    editor = d.win('editor', 'dialog', 'at=920,100', 'size=250x160')
+    d.until(lambda: d.focused() == 'editor', what='editor focused')
+    d.key('alt+comma')
+    d.until(lambda: d.focused() == 'left', what='keyboard on first monitor')
+    d.rq('client/tag', window=hex(editor.id), index=1, follow=False)
+    d.rq('client/tag', window=hex(editor.id), index=0, follow=False)
+    eq(d.rq('monitors/list')['monitors'][1]['selectedClient'], hex(front.id))
+    eq(d.focused(), 'left')
+    d.key('alt+period')
+    d.until(lambda: d.focused() == 'front', 2, 'keyboard on visible window')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], front.id)
+    eq(d.state()['stacking'][-1], 'front')
+
+@test(screens=('1500x500',), xinerama=False)
+def placement_retag_focus(d):
+    """Revealing a background placement cannot give it focus on an unrelated close."""
+    front = floating_workspace(d)
+    p = d.rq('placement/prepare', monitor=1, index=1, follow=False)
+    editor = d.agent('editor', 'test', 'dialog', 'at=920,100', 'size=250x160',
+                     DWM_PLACEMENT_TOKEN=p['placementToken'])
+    eq(client(d, 'editor')['visible'], False)
+    d.rq('client/tag', window=hex(editor.id), index=0, follow=False)
+    wait_geometry(d, editor, (920, 100, 250, 160, 1, True))
+    eq(d.focused(), 'front')
+    d.drop('left')
+    eq(d.rq('monitors/list')['monitors'][1]['selectedClient'], hex(front.id))
+    eq(d.focused(), 'front')
+    eq(d.prop(d.root, '_NET_ACTIVE_WINDOW')[0], front.id)
+    eq(d.state()['stacking'][-1], 'front')
+
 @test()
 def placement_demotion(d):
     """An unrelated window makes a pending placement's workspace the user's to keep."""
