@@ -364,16 +364,18 @@ void manage(Client@ c) {
     try request(12, 0, 5); try w32(c.win); try w16(12); try w16(0); try w32(c.w); try w32(c.h);
     try c.hidden = true;
     try set_wm_state(c, 1);
+    // Mapping an already visible window again can undo a concurrent withdrawal.
+    bool needs_map = try (!c.scanned || !c.viewable);
     if (background) {
         try arrange(c.mon);
-        try map_window(c.win);
+        if (needs_map) { try map_window(c.win); }
         if (try c.widget) { try raise(c.win); }
         if (try c.nofocusmanage) { try ignore_crossings(); }  // the map can put it under a still pointer
     } else {
         if (try c.mon == selmon && try selmon.sel != null) { try unfocus(selmon.sel, false); }
         try c.mon.sel = c;
         try arrange(c.mon);
-        try map_window(c.win);
+        if (needs_map) { try map_window(c.win); }
         if (r >= 0 && try restores[r].fullscreen) { try set_fullscreen(c, true); }
         // During takeover let_in() restores the stack before giving focus.
         // Focusing intermediate windows here would clear their urgency.
